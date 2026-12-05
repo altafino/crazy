@@ -932,3 +932,115 @@ async fn only_the_newest_logs_are_kept_per_project_and_rows_stay() {
         4
     );
 }
+
+/// Fake `godot`: records its arguments; `--import` exits with $FAKE_IMPORT (default 0), a run
+/// prints `$FAKE_LOG.godot` and exits with $FAKE_GODOT_EXIT (default 0).
+const GODOT_SCRIPT: &str = r##"#!/bin/bash
+echo "godot $*" >> "$FAKE_LOG"
+case "$*" in
+  *--import*) exit "${FAKE_IMPORT:-0}";;
+esac
+cat "$FAKE_LOG.godot"
+exit "${FAKE_GODOT_EXIT:-0}"
+"##;
+
+fn godot_fx(log: &str, env: &[(&str, &str)]) -> Fx {
+    let fx = fx_with(
+        TemplateId::Godot,
+        &[("project.godot", "config_version=5\n")],
+        &[],
+        env,
+    );
+    fs::write(fx.tmp.path().join("calls.log.godot"), log).unwrap();
+    let p = fx.tc.bin.join("godot");
+    fs::write(&p, GODOT_SCRIPT).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    fx.tc
+        .report
+        .lock()
+        .unwrap()
+        .tools
+        .push(tool("godot", "Godot 4", installed()));
+    fx
+}
+
+const GODOT_OK_LOG: &str =
+    "Godot Engine v4.3.stable.arch_linux - https://godotengine.org\nOpenGL API 4.6\n";
+
+#[tokio::test]
+async fn godot_preview_imports_then_runs_the_project() {
+    let fx = godot_fx(GODOT_OK_LOG, &[]);
+    fx.svc.start(&fx.project).unwrap();
+    let done = fx.finished().await;
+    assert_eq!(done.state, JobState::Succeeded, "{:?}", done.error_message);
+    let dir = fx.project.workspace_path.clone();
+    let calls = fx.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0], format!("--headless --path {dir} --import"));
+    assert!(calls[1].starts_with(&format!("--path {dir}")), "{calls:?}");
+    assert_eq!(done.port, None, "a Godot game has no dev server");
+    assert!(
+        !fx.tmp.path().join("calls.log.count").exists(),
+        "no package manager ran"
+    );
+}
+
+#[tokio::test]
+async fn godot_preview_reports_the_first_script_error_on_a_failed_exit() {
+    let log = format!("{GODOT_OK_LOG}SCRIPT ERROR: Parse Error: Unexpected token\nERROR: later\n");
+    let fx = godot_fx(&log, &[("FAKE_GODOT_EXIT", "1")]);
+    fx.svc.start(&fx.project).unwrap();
+    let done = fx.finished().await;
+    assert_eq!(done.state, JobState::Failed);
+    assert_eq!(
+        done.error_message.as_deref(),
+        Some("SCRIPT ERROR: Parse Error: Unexpected token")
+    );
+}
+
+#[tokio::test]
+async fn godot_preview_crash_with_exit_0_is_a_failure() {
+    let log = format!("{GODOT_OK_LOG}handle_crash: Program crashed with signal 11\n");
+    let fx = godot_fx(&log, &[]);
+    fx.svc.start(&fx.project).unwrap();
+    let done = fx.finished().await;
+    assert_eq!(done.state, JobState::Failed);
+    assert_eq!(
+        done.error_message.as_deref(),
+        Some("handle_crash: Program crashed with signal 11")
+    );
+}
+
+#[tokio::test]
+async fn godot_preview_failed_import_stops_before_running() {
+    let fx = godot_fx(GODOT_OK_LOG, &[("FAKE_IMPORT", "1")]);
+    fx.svc.start(&fx.project).unwrap();
+    let done = fx.finished().await;
+    assert_eq!(done.state, JobState::Failed);
+    assert!(done.error_message.unwrap().contains("couldn't import"));
+    assert_eq!(fx.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn godot_preview_without_godot_names_the_doctors_hint() {
+    let fx = godot_fx(GODOT_OK_LOG, &[]);
+    {
+        let mut r = fx.tc.report.lock().unwrap();
+        r.tools.retain(|t| t.id != "godot");
+        r.tools.push(tool(
+            "godot",
+            "Godot 4 (optional, Godot games)",
+            ToolState::Missing {
+                hint: "sudo pacman -S godot".into(),
+            },
+        ));
+    }
+    fx.svc.start(&fx.project).unwrap();
+    let done = fx.finished().await;
+    assert_eq!(done.state, JobState::Failed);
+    assert_eq!(
+        done.error_message.as_deref(),
+        Some("Preview needs Godot 4 (optional, Godot games): sudo pacman -S godot")
+    );
+    assert!(fx.calls().is_empty(), "nothing ran");
+}

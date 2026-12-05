@@ -217,6 +217,14 @@ impl DiagnosticsService {
             statuses.extend(done); // a panicked probe simply drops its row
         }
         statuses.sort_by_key(|(i, _)| *i);
+        let templates = tools::godot_templates(
+            statuses
+                .iter()
+                .map(|(_, s)| s)
+                .find(|s| s.id == tools::GODOT),
+            &env,
+        );
+        statuses.push((usize::MAX, templates));
 
         let info = GraphicsInfo::detect();
         let note = (info.nvidia && info.wayland).then(|| NVIDIA_WAYLAND_NOTE.to_string());
@@ -445,6 +453,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn godot_templates_version_drops_the_build_suffix() {
+        let v = |s: &str| tools::godot_templates_version(s);
+        assert_eq!(v("4.3.stable.arch_linux").as_deref(), Some("4.3.stable"));
+        assert_eq!(
+            v("4.3.1.stable.official.77dcf97d8").as_deref(),
+            Some("4.3.1.stable")
+        );
+        assert_eq!(
+            v("4.4.stable.mono.official.4c311cbee").as_deref(),
+            Some("4.4.stable.mono")
+        );
+        assert_eq!(v("4.5.beta2\n").as_deref(), Some("4.5.beta2"));
+        assert_eq!(v("Godot Engine"), None);
+        assert_eq!(v("4"), None);
+    }
+
+    #[tokio::test]
+    async fn godot_rows_are_optional_and_templates_follow_the_godot_version() {
+        let d = tempfile::tempdir().unwrap();
+        let sh = script(d.path(), "sh", "echo __AAS_ALIAS_END__");
+        let svc = service(sh, "/nonexistent", PROBE_TIMEOUT, SHELL_TIMEOUT);
+        let r = svc.run(&HashMap::new(), true).await;
+        for id in ["godot", "mksquashfs", "godot-templates"] {
+            match state(&r, id) {
+                ToolState::Missing { hint } => {
+                    assert!(hint.contains("optional"), "{id}: {hint}")
+                }
+                s => panic!("{id}: {s:?}"),
+            }
+        }
+
+        let bin = d.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        script(&bin, "godot", "echo 4.3.stable.arch_linux");
+        let data = d.path().join("data");
+        let run = |env: Vec<(String, String)>| {
+            let sh = script(d.path(), "sh2", "echo __AAS_ALIAS_END__");
+            DiagnosticsService::with_config(Config {
+                shell: sh,
+                env,
+                shell_timeout: SHELL_TIMEOUT,
+                probe_timeout: PROBE_TIMEOUT,
+            })
+        };
+        let env = vec![
+            ("PATH".into(), bin.display().to_string()),
+            ("XDG_DATA_HOME".into(), data.display().to_string()),
+        ];
+        let r = run(env.clone()).run(&HashMap::new(), true).await;
+        match state(&r, "godot-templates") {
+            ToolState::Missing { hint } => assert!(hint.contains("4.3.stable"), "{hint}"),
+            s => panic!("{s:?}"),
+        }
+
+        let dir = data.join("godot/export_templates/4.3.stable");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("linux_release.x86_64"), "x").unwrap();
+        let r = run(env.clone()).run(&HashMap::new(), true).await;
+        match state(&r, "godot-templates") {
+            ToolState::Installed { version, path, .. } => {
+                assert_eq!(version, "4.3.stable (Linux only)");
+                assert_eq!(Path::new(path), dir);
+            }
+            s => panic!("{s:?}"),
+        }
+        fs::write(dir.join("windows_release_x86_64.exe"), "x").unwrap();
+        let r = run(env).run(&HashMap::new(), true).await;
+        match state(&r, "godot-templates") {
+            ToolState::Installed { version, .. } => assert_eq!(version, "4.3.stable"),
+            s => panic!("{s:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn hanging_tool_is_misconfigured_by_timeout() {
         let d = tempfile::tempdir().unwrap();
@@ -474,7 +556,8 @@ mod tests {
         script(d.path(), "git", "echo v");
         let b = svc.run(&HashMap::new(), false).await;
         assert_eq!(a.checked_at, b.checked_at);
-        assert_eq!(a.tools.len(), tools::TOOLS.len());
+        // Every probed tool, plus the derived Godot export templates row.
+        assert_eq!(a.tools.len(), tools::TOOLS.len() + 1);
     }
 
     #[tokio::test]

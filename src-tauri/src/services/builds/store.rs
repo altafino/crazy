@@ -112,6 +112,11 @@ pub(crate) fn find_icon(project_dir: &Path) -> Option<PathBuf> {
         .iter()
         .map(|n| icons.join(n))
         .find(|p| p.is_file())
+        .or_else(|| {
+            // A Godot game keeps its icon in the project root (`config/icon`).
+            let root = project_dir.join("icon.png");
+            (project_dir.join("project.godot").is_file() && root.is_file()).then_some(root)
+        })
 }
 
 /// Copies the AppImage (executable) and the icon (if any) into the release directory. On any

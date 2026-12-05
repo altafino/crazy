@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { commands } from "../bindings";
-import type { DoctorCrafts, ExportReadiness, ToolSource } from "../bindings";
+import type { DoctorCrafts, ExportReadiness } from "../bindings";
+import ToolRow from "../components/ToolRow.vue";
 import { DOCKER_FIX } from "../components/releases/helpers";
 import { call } from "../lib/call";
 import { useDoctorStore } from "../stores/doctor";
@@ -28,12 +29,10 @@ onMounted(() => Promise.all([doctor.run(false), checkDocker(), checkCrafts()]));
 const recheck = () => Promise.all([doctor.run(true), checkDocker(), checkCrafts()]);
 const DOCKER_BADGE = { missing: "Not installed", notRunning: "Not running", noPermission: "No permission" } as const;
 
-const SOURCES: Record<ToolSource, string> = {
-  override: "override",
-  shellPath: "shell PATH",
-  guiPath: "GUI PATH",
-  system: "system",
-};
+/** Tools only Godot games need; they sit with the other optional tools. */
+const GODOT_TOOLS = ["godot", "godot-templates", "mksquashfs"];
+const required = computed(() => doctor.report?.tools.filter((t) => !GODOT_TOOLS.includes(t.id)) ?? []);
+const godotTools = computed(() => doctor.report?.tools.filter((t) => GODOT_TOOLS.includes(t.id)) ?? []);
 </script>
 
 <template>
@@ -70,28 +69,7 @@ const SOURCES: Record<ToolSource, string> = {
             <tr><th scope="col">Tool</th><th scope="col">Status</th><th scope="col">Version</th><th scope="col">Path</th><th scope="col">Source</th><th scope="col">Details</th></tr>
           </thead>
           <tbody>
-            <tr v-for="t in doctor.report.tools" :key="t.id">
-              <th scope="row">{{ t.name }}</th>
-              <template v-if="t.state === 'installed'">
-                <td><span class="badge ok">Installed</span></td>
-                <td>{{ t.version }}</td>
-                <td class="mono path" :title="t.path">{{ t.path }}</td>
-                <td>{{ SOURCES[t.source] }}</td>
-                <td></td>
-              </template>
-              <template v-else-if="t.state === 'missing'">
-                <td><span class="badge danger">Missing</span></td>
-                <td></td><td></td><td></td>
-                <td>{{ t.hint }}</td>
-              </template>
-              <template v-else>
-                <td><span class="badge warn">Misconfigured</span></td>
-                <td></td>
-                <td class="mono path" :title="t.path ?? ''">{{ t.path }}</td>
-                <td></td>
-                <td>{{ t.reason }}</td>
-              </template>
-            </tr>
+            <ToolRow v-for="t in required" :key="t.id" :tool="t" />
           </tbody>
         </table>
       </div>
@@ -104,6 +82,7 @@ const SOURCES: Record<ToolSource, string> = {
             <tr><th scope="col">Tool</th><th scope="col">Status</th><th scope="col">Version</th><th scope="col">Path</th><th scope="col">Source</th><th scope="col">Details</th></tr>
           </thead>
           <tbody>
+            <ToolRow v-for="t in godotTools" :key="t.id" :tool="t" optional />
             <tr>
               <th scope="row">Docker</th>
               <template v-if="docker?.docker === 'ready'">
@@ -132,6 +111,7 @@ const SOURCES: Record<ToolSource, string> = {
         </table>
       </div>
       <p class="muted">Needed only for exporting apps for other systems</p>
+      <p class="muted">Godot, its export templates and squashfs-tools: needed only for Godot games</p>
 
       <h2 id="artcraft" class="sec">ArtCraft apps</h2>
       <div v-if="(!crafts && !craftFailure) || crafts?.rows.length" class="table-wrap">

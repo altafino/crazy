@@ -14,6 +14,7 @@ use profiles::{AgentProfile, ProbeResult};
 
 pub mod claude;
 pub(crate) mod database_rules;
+pub(crate) mod game_rules;
 pub mod profiles;
 pub(crate) mod secrets;
 

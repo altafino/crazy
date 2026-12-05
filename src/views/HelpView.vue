@@ -62,6 +62,13 @@ const TABS: [string, string][] = [
       What they make is saved in the project's <code class="mono">assets/</code> folder.
     </p>
 
+    <h2>Games</h2>
+    <p>
+      In New Project, choose three.js game or Godot game. A three.js game is an app with a 3D canvas; its game code is in <code class="mono">src/game/</code>.
+      A Godot game needs Godot 4.3 or newer; builds and exports also need Godot's export templates (in Godot: Editor › Manage Export Templates) and squashfs-tools. The Doctor shows what is missing.
+      Godot exports run on this computer, without Docker.
+    </p>
+
     <h2>Keyboard</h2>
     <dl class="keys">
       <dt><kbd>Ctrl</kbd> + <kbd>Enter</kbd></dt><dd>Send the message in Chat</dd>

@@ -181,6 +181,7 @@ async fn real_build_flow(database: bool) {
             parent_dir: parent.canonicalize().unwrap().display().to_string(),
             identifier: None,
             init_git: true,
+            kind: Default::default(),
             database,
             create_github: None,
             icon: None,

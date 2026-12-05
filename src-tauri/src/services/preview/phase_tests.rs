@@ -148,3 +148,53 @@ fn fatal_app_lines_are_crashes_until_the_app_runs_again() {
     p.feed("** (test1:42): CRITICAL **: not fatal");
     assert_eq!(p.crash(), None);
 }
+
+// Hand-written from Godot 4.3's output format; re-record from a real run when Godot is around.
+const GODOT_SCRIPT_ERROR: &str = include_str!("fixtures/godot_run_script_error.log");
+const GODOT_CRASH: &str = include_str!("fixtures/godot_run_crash.log");
+
+fn run_godot(log: &str) -> (Vec<PreviewPhase>, PhaseParser) {
+    let mut p = PhaseParser::with_dialect(PreviewPhase::Compiling, Dialect::Godot);
+    let mut seen = Vec::new();
+    for raw in log.split('\n') {
+        if let Some(ph) = p.feed(&clean_line(raw)) {
+            seen.push(ph.clone());
+        }
+    }
+    (seen, p)
+}
+
+#[test]
+fn godot_banner_is_app_running_and_a_script_error_keeps_it_running() {
+    let (seen, p) = run_godot(GODOT_SCRIPT_ERROR);
+    assert_eq!(seen, [PreviewPhase::AppRunning]);
+    assert_eq!(p.phase_for_test(), &PreviewPhase::AppRunning);
+    assert_eq!(
+        p.first_error(),
+        Some(
+            "SCRIPT ERROR: Invalid call. Nonexistent function 'jump' in base 'CharacterBody3D (player.gd)'."
+        )
+    );
+    assert_eq!(p.crash(), None);
+}
+
+#[test]
+fn godot_crash_handler_is_a_crash() {
+    let (_, p) = run_godot(GODOT_CRASH);
+    assert_eq!(
+        p.crash(),
+        Some("handle_crash: Program crashed with signal 11")
+    );
+}
+
+#[test]
+fn godot_dialect_ignores_cargo_lines_and_tauri_ignores_godot_lines() {
+    let mut g = PhaseParser::with_dialect(PreviewPhase::Starting, Dialect::Godot);
+    assert_eq!(g.feed("error[E0308]: mismatched types"), None);
+    assert_eq!(g.first_error(), None);
+    let mut t = PhaseParser::new(PreviewPhase::Compiling);
+    assert_eq!(
+        t.feed("Godot Engine v4.3.stable - https://godotengine.org"),
+        None
+    );
+}

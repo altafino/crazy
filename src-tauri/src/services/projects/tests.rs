@@ -45,6 +45,7 @@ impl Env {
             parent_dir: self.parent().to_string_lossy().into_owned(),
             identifier: None,
             init_git: false,
+            kind: Default::default(),
             database: false,
             create_github: None,
             icon: None,
@@ -308,6 +309,7 @@ fn validate_new_reports_every_problem_at_once() {
         parent_dir: "relative/dir".into(),
         identifier: Some("nodots".into()),
         init_git: false,
+        kind: Default::default(),
         database: false,
         create_github: None,
         icon: None,
@@ -819,4 +821,159 @@ fn plan_writes_are_refused_while_a_run_or_build_is_live() {
         .unwrap();
     let e = env.svc.save_plan("id-2", "- [ ] b\n").unwrap_err();
     assert_eq!(e.to_string(), "Wait until the release build finishes.");
+}
+
+#[test]
+fn three_game_is_a_tauri_app_with_the_overlay_and_three() {
+    let env = Env::new();
+    let mut req = env.req("Space \"Run\"", "space-run");
+    req.kind = ProjectKind::ThreeGame;
+    let p = env.svc.create(&req).unwrap();
+    assert_eq!(p.template_id, TemplateId::TauriVue);
+    assert_eq!(p.kind, ProjectKind::ThreeGame);
+    assert!(p.supports_operations);
+    let dir = Path::new(&p.workspace_path);
+    for f in [
+        "src/game/Game.ts",
+        "src/game/input.ts",
+        "src/game/loader.ts",
+        "src/game/player.ts",
+        "assets/.gitkeep",
+        "src-tauri/tauri.conf.json",
+    ] {
+        assert!(dir.join(f).is_file(), "{f}");
+    }
+    let pkg = json(&dir.join("package.json"));
+    assert_eq!(pkg["name"], "space-run");
+    assert_eq!(pkg["dependencies"]["three"], template::THREE_VERSION);
+    assert_eq!(
+        pkg["devDependencies"]["@types/three"],
+        template::THREE_VERSION
+    );
+    assert_eq!(pkg["dependencies"]["vue"], "^3.5.13", "the app's deps stay");
+    let app = fs::read_to_string(dir.join("src/App.vue")).unwrap();
+    assert!(app.contains("new Game("), "the overlay's App.vue won");
+    assert!(
+        fs::read_to_string(dir.join("vite.config.ts"))
+            .unwrap()
+            .contains("@assets")
+    );
+    let conf = json(&dir.join(TAURI_CONF));
+    assert_eq!(conf["productName"], "Space \"Run\"");
+    assert_eq!(conf["app"]["windows"][0]["width"], 1280);
+    assert!(
+        fs::read_to_string(dir.join("README.md"))
+            .unwrap()
+            .starts_with("# Space \"Run\"\n")
+    );
+    assert!(
+        !dir.join("src-tauri/src/db.rs").exists(),
+        "no database unless ticked"
+    );
+    assert_eq!(
+        json(&dir.join(".ai-app-studio/project.json"))["game"],
+        serde_json::json!({"engine": "three"})
+    );
+    assert_eq!(env.svc.list().unwrap()[0].kind, ProjectKind::ThreeGame);
+}
+
+#[test]
+fn godot_game_gets_the_godot_template_named() {
+    let env = Env::new();
+    let mut req = env.req(r#"Cave "Quest" \ II"#, "cave-quest");
+    req.kind = ProjectKind::GodotGame;
+    req.init_git = true;
+    let p = env.svc.create(&req).unwrap();
+    assert_eq!(p.template_id, TemplateId::Godot);
+    assert_eq!(p.kind, ProjectKind::GodotGame);
+    assert!(p.supports_operations);
+    let dir = Path::new(&p.workspace_path);
+    assert!(!dir.join("package.json").exists());
+    assert!(!dir.join("src-tauri").exists());
+    let cfg = godot::read_project_godot(dir).unwrap();
+    assert_eq!(cfg.name.as_deref(), Some(r#"Cave "Quest" \ II"#));
+    let project = fs::read_to_string(dir.join("project.godot")).unwrap();
+    assert!(project.contains(r#"config/custom_user_dir_name="cave-quest""#));
+    let presets = fs::read_to_string(dir.join("export_presets.cfg")).unwrap();
+    assert!(presets.contains(r#"name="Linux""#) && presets.contains(r#"name="Windows Desktop""#));
+    assert!(presets.contains(r#"application/product_name="Cave \"Quest\" \\ II""#));
+    assert!(
+        fs::read_to_string(dir.join("README.md"))
+            .unwrap()
+            .starts_with("# Cave \"Quest\" \\ II\n")
+    );
+    let meta = json(&dir.join(".ai-app-studio/project.json"));
+    assert_eq!(meta["template_id"], "godot");
+    assert!(meta.get("game").is_none());
+    let dirty = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(dirty.stdout.is_empty(), "everything is in the first commit");
+}
+
+#[test]
+fn godot_game_icon_goes_to_the_project_root() {
+    let env = Env::new();
+    let pic = env.root.path().join("logo.svg");
+    fs::write(
+        &pic,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#e66100"/></svg>"##,
+    )
+    .unwrap();
+    let mut req = env.req("Iconic Game", "iconic-game");
+    req.kind = ProjectKind::GodotGame;
+    req.icon = Some(pic.to_string_lossy().into_owned());
+    let p = env.svc.create(&req).unwrap();
+    let dir = Path::new(&p.workspace_path);
+    let template_png = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../templates/godot-game/icon.png"),
+    )
+    .unwrap();
+    assert_ne!(fs::read(dir.join("icon.png")).unwrap(), template_png);
+    assert!(
+        fs::read(dir.join("icon.ico"))
+            .unwrap()
+            .starts_with(&[0, 0, 1, 0])
+    );
+    assert!(!dir.join("src-tauri").exists());
+    assert!(
+        env.svc.icon(&p.id).unwrap().is_some(),
+        "the card shows the root icon"
+    );
+}
+
+#[test]
+fn godot_game_with_a_database_is_refused() {
+    let env = Env::new();
+    let mut req = env.req("Db Game", "db-game");
+    req.kind = ProjectKind::GodotGame;
+    req.database = true;
+    let errors = env.svc.validate_new(&req);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].field, "database");
+    req.kind = ProjectKind::ThreeGame;
+    assert!(
+        env.svc.validate_new(&req).is_empty(),
+        "a three.js game may have one"
+    );
+}
+
+#[test]
+fn import_godot_folder_reads_its_name() {
+    let env = Env::new();
+    let dir = env.folder("my-godot");
+    fs::write(
+        dir.join("project.godot"),
+        "config_version=5\n\n[application]\n\nconfig/name=\"Moon Lander\"\n",
+    )
+    .unwrap();
+    let ImportOutcome::Imported { project } = env.svc.import(&dir).unwrap() else {
+        panic!()
+    };
+    assert_eq!(project.template_id, TemplateId::Godot);
+    assert_eq!(project.kind, ProjectKind::GodotGame);
+    assert_eq!(project.name, "Moon Lander");
+    assert_eq!(project.state, ProjectState::Ok);
 }

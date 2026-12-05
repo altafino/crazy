@@ -11,7 +11,8 @@ import Modal from "../Modal.vue";
 import { DOCKER_FIX, TARGET_SHORT } from "./helpers";
 
 const LICENSE_URL = "https://go.microsoft.com/fwlink/?LinkId=2086102";
-const props = defineProps<{ projectId: string; releaseId: string; appName: string; version: string; existing: ExportTarget[] }>();
+/** `godot`: a Godot game, exported on this computer with Godot's templates (no Docker, no license). */
+const props = defineProps<{ projectId: string; releaseId: string; appName: string; version: string; existing: ExportTarget[]; godot?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const builds = useBuildsStore();
 const nav = useNavStore();
@@ -43,11 +44,11 @@ onMounted(async () => {
 onUnmounted(() => clearTimeout(slowTimer));
 
 const targets = computed<ExportTarget[]>(() => [...(linux.value ? (["linux"] as const) : []), ...(windows.value ? (["windows"] as const) : [])]);
-const needsLicense = computed(() => windows.value && !!readiness.value && !readiness.value.licenseAcceptedAt);
-const dockerReady = computed(() => readiness.value?.docker === "ready");
+const needsLicense = computed(() => !props.godot && windows.value && !!readiness.value && !readiness.value.licenseAcceptedAt);
+const dockerReady = computed(() => props.godot || readiness.value?.docker === "ready");
 const canExport = computed(() => !busy.value && dockerReady.value && targets.value.length > 0 && (!needsLicense.value || accepted.value));
 
-const fix = computed(() => (readiness.value && readiness.value.docker !== "ready" ? DOCKER_FIX[readiness.value.docker] : null));
+const fix = computed(() => (!props.godot && readiness.value && readiness.value.docker !== "ready" ? DOCKER_FIX[readiness.value.docker] : null));
 
 function doctor() {
   emit("close");
@@ -74,7 +75,8 @@ const replaces = (t: ExportTarget) => props.existing.includes(t);
           <input v-model="linux" type="checkbox" :aria-describedby="`ex-linux-d${replaces('linux') ? ' ex-linux-r' : ''}`" @change="touched = true" />
           <span>Other Linux</span>
         </label>
-        <p id="ex-linux-d" class="caption muted">AppImage, .deb, .rpm for Ubuntu 22.04 and newer, Debian 12, Fedora, …</p>
+        <p v-if="godot" id="ex-linux-d" class="caption muted">AppImage made with Godot's Linux export template</p>
+        <p v-else id="ex-linux-d" class="caption muted">AppImage, .deb, .rpm for Ubuntu 22.04 and newer, Debian 12, Fedora, …</p>
         <p v-if="replaces('linux')" id="ex-linux-r" class="caption muted">Replaces the current {{ TARGET_SHORT.linux }} export when it finishes.</p>
       </div>
       <div class="opt">
@@ -82,7 +84,8 @@ const replaces = (t: ExportTarget) => props.existing.includes(t);
           <input v-model="windows" type="checkbox" :aria-describedby="`ex-windows-d${replaces('windows') ? ' ex-windows-r' : ''}`" @change="touched = true" />
           <span>Windows 11</span>
         </label>
-        <p id="ex-windows-d" class="caption muted">setup.exe installer (not tested by Studio, unsigned)</p>
+        <p v-if="godot" id="ex-windows-d" class="caption muted">Portable .exe, no installer (not tested by Studio, unsigned)</p>
+        <p v-else id="ex-windows-d" class="caption muted">setup.exe installer (not tested by Studio, unsigned)</p>
         <p v-if="replaces('windows')" id="ex-windows-r" class="caption muted">Replaces the current {{ TARGET_SHORT.windows }} export when it finishes.</p>
       </div>
 
@@ -96,9 +99,10 @@ const replaces = (t: ExportTarget) => props.existing.includes(t);
         </p>
       </div>
 
-      <p v-if="readiness && !readiness.imagePresent" class="caption muted">First export: downloads the build environment (about 3 GB) and takes several minutes.</p>
+      <p v-if="godot" class="caption muted">Built on this computer with Godot's export templates; no Docker needed.</p>
+      <p v-else-if="readiness && !readiness.imagePresent" class="caption muted">First export: downloads the build environment (about 3 GB) and takes several minutes.</p>
 
-      <p v-if="!readiness && !checkFailure && slow" class="caption muted checking" role="status"><Loader :size="12" :stroke-width="1.75" aria-hidden="true" /> Checking Docker…</p>
+      <p v-if="!readiness && !checkFailure && slow" class="caption muted checking" role="status"><Loader :size="12" :stroke-width="1.75" aria-hidden="true" /> {{ godot ? "Checking…" : "Checking Docker…" }}</p>
       <div v-if="fix" class="callout warn" role="alert">
         <p class="msg">{{ fix.text }}<template v-if="fix.command">{{ " " }}<code class="mono">{{ fix.command }}</code></template></p>
         <button type="button" class="btn small" @click="doctor">Open Doctor</button>

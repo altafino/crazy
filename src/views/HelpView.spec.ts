@@ -13,7 +13,7 @@ describe("HelpView", () => {
   it("walks through getting started and explains every project tab", () => {
     const w = setup();
     expect(w.get("h1").text()).toBe("Help");
-    expect(w.findAll("h2").map((h) => h.text())).toEqual(["Getting started", "Project tabs", "Approvals", "ArtCraft apps", "Keyboard", "When something goes wrong"]);
+    expect(w.findAll("h2").map((h) => h.text())).toEqual(["Getting started", "Project tabs", "Approvals", "ArtCraft apps", "Games", "Keyboard", "When something goes wrong"]);
     const tabs = w.findAll("#help-tabs dt").map((d) => d.text());
     expect(tabs).toEqual(["Chat", "Plan", "Changes", "Preview", "Source", "Releases", "GitHub", "Database"]);
   });

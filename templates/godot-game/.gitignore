@@ -1,0 +1,7 @@
+.godot/
+build/
+/android/
+
+# Secrets
+.env
+.env.*

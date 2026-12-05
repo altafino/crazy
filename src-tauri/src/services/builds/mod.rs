@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::{broadcast, watch};
 
+use crate::domain::TemplateId;
 use crate::persistence::{
     Db, DbError, JobState, JobUpdate, ProjectRow, ReleaseRow, SessionMode, Smoke,
 };
@@ -38,6 +39,7 @@ use crate::services::{settings, shots};
 
 mod adapter;
 pub(crate) mod export;
+pub(crate) mod godot;
 pub(crate) mod store;
 mod version;
 
@@ -47,6 +49,8 @@ pub(crate) use adapter::{
     TauriAppImageAdapter,
 };
 #[allow(unused_imports)]
+pub(crate) use godot::{ByTemplate, GodotAppImageAdapter};
+#[allow(unused_imports)]
 pub(crate) use store::{remove_leftover_temp_files, sha256_file};
 
 #[cfg(test)]
@@ -54,10 +58,35 @@ mod real_build_test;
 #[cfg(test)]
 mod real_export_test;
 #[cfg(test)]
+mod real_godot_test;
+#[cfg(test)]
 mod tests;
 
 /// The per-kind log directory under the data directory.
 const LOG_DIR: &str = "builds";
+
+/// What a release records about the app, from its Tauri or Godot config.
+struct AppInfo {
+    product_name: String,
+    main_binary_name: String,
+    version: Option<String>,
+}
+
+fn app_info(template: TemplateId, dir: &Path) -> Option<AppInfo> {
+    if template == TemplateId::Godot {
+        godot::godot_app(dir).map(|a| AppInfo {
+            product_name: a.product_name,
+            main_binary_name: a.binary,
+            version: a.version,
+        })
+    } else {
+        project::read_tauri_config(dir).map(|c| AppInfo {
+            product_name: c.product_name,
+            main_binary_name: c.main_binary_name,
+            version: c.version,
+        })
+    }
+}
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// A doctor report older than this is refreshed before a build starts.
 const REPORT_MAX_AGE_SECS: u32 = 10 * 60;
@@ -574,8 +603,8 @@ impl BuildService {
     /// higher; "0.1.0" when there is neither.
     pub(crate) fn next_version(&self, project: &ProjectRow) -> Result<String, BuildError> {
         let rows = self.inner.deps.db.list_releases(&project.id, true)?;
-        let configured =
-            project::read_tauri_config(Path::new(&project.workspace_path)).and_then(|c| c.version);
+        let configured = app_info(project.template_id, Path::new(&project.workspace_path))
+            .and_then(|a| a.version);
         Ok(version::suggest(
             rows.iter().map(|r| r.version.as_str()),
             configured.as_deref(),
@@ -975,7 +1004,7 @@ impl Inner {
             return Outcome::Cancelled;
         }
 
-        if let Err(message) = self.preflight(project::detect_package_manager(&dir)).await {
+        if let Err(message) = self.preflight(req.project.template_id, &dir).await {
             return Outcome::failed(FailureKind::Preflight, message);
         }
         if *cancel.borrow() {
@@ -987,6 +1016,7 @@ impl Inner {
         let built = d
             .adapter
             .build(BuildCtx {
+                template: req.project.template_id,
                 project_dir: &dir,
                 version: &req.version,
                 toolchain: d.toolchain.as_ref(),
@@ -1007,10 +1037,15 @@ impl Inner {
             Ok(Err(m)) => return Outcome::failed(FailureKind::VerifyFailed, m),
             Err(e) => return Outcome::failed(FailureKind::VerifyFailed, e.to_string()),
         }
-        let Some(cfg) = project::read_tauri_config(&dir) else {
+        let Some(cfg) = app_info(req.project.template_id, &dir) else {
+            let file = if req.project.template_id == TemplateId::Godot {
+                "project.godot"
+            } else {
+                "src-tauri/tauri.conf.json"
+            };
             return Outcome::failed(
                 FailureKind::StoreFailed,
-                "Could not read the app's name from src-tauri/tauri.conf.json",
+                format!("Could not read the app's name from {file}"),
             );
         };
         // Re-checked here because the release folder is named after the version: a kept
@@ -1196,17 +1231,17 @@ impl Inner {
 
     /// Every tool the build needs is installed, judged by a doctor report at most 10 minutes
     /// old. The messages are the doctor's own hints.
-    async fn preflight(&self, manager: PackageManager) -> Result<(), String> {
+    async fn preflight(&self, template: TemplateId, dir: &Path) -> Result<(), String> {
+        if template == TemplateId::Godot {
+            return self.require(godot::BUILD_TOOLS).await;
+        }
+        let manager = project::detect_package_manager(dir);
         let tc = &self.deps.toolchain;
         if manager != PackageManager::Pnpm && tc.resolve_binary(manager.name()).is_none() {
             return Err(format!(
                 "Build needs {0}: this project uses it, but it isn't installed",
                 manager.name()
             ));
-        }
-        let mut report: DoctorReport = tc.doctor_report(false).await;
-        if now_secs().saturating_sub(report.checked_at) > REPORT_MAX_AGE_SECS {
-            report = tc.doctor_report(true).await;
         }
         let mut needed = vec![
             "node",
@@ -1219,7 +1254,17 @@ impl Inner {
         if manager == PackageManager::Pnpm {
             needed.push("pnpm");
         }
-        for id in needed {
+        self.require(&needed).await
+    }
+
+    /// Each tool in `needed` is installed according to a recent doctor report.
+    async fn require(&self, needed: &[&str]) -> Result<(), String> {
+        let tc = &self.deps.toolchain;
+        let mut report: DoctorReport = tc.doctor_report(false).await;
+        if now_secs().saturating_sub(report.checked_at) > REPORT_MAX_AGE_SECS {
+            report = tc.doctor_report(true).await;
+        }
+        for &id in needed {
             let Some(tool) = report.tools.iter().find(|t| t.id == id) else {
                 return Err(format!("Build needs {id}"));
             };

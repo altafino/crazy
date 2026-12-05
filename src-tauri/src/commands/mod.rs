@@ -6,7 +6,9 @@ use crate::persistence::Db;
 use crate::platform::paths::StudioPaths;
 use crate::services::agents::claude::ClaudeAdapter;
 use crate::services::appdb::{AppDb, AppDbError};
-use crate::services::builds::{BuildDeps, BuildService, SMOKE_AFTER, TauriAppImageAdapter};
+use crate::services::builds::{
+    BuildDeps, BuildService, ByTemplate, GodotAppImageAdapter, SMOKE_AFTER, TauriAppImageAdapter,
+};
 use crate::services::crafts::{Crafts, EXTRACT_DIR};
 use crate::services::diagnostics::{DiagnosticsService, DoctorReport};
 use crate::services::git::checkpoint::CheckpointStore;
@@ -109,7 +111,10 @@ impl AppState {
             db: db.clone(),
             slots: jobs.slots(),
             toolchain: toolchain.clone(),
-            adapter: Arc::new(TauriAppImageAdapter),
+            adapter: Arc::new(ByTemplate {
+                tauri: TauriAppImageAdapter,
+                godot: GodotAppImageAdapter,
+            }),
             snapshots: snapshots.clone(),
             checkpoints,
             paths: paths.clone(),

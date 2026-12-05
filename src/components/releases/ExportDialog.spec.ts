@@ -41,6 +41,22 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("export dialog", () => {
+  it("a Godot game needs neither Docker nor the license and says what it makes", async () => {
+    commands.exportReadiness!.mockImplementation(() => ok(ready({ docker: "missing", imagePresent: false, licenseAcceptedAt: null })));
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    mount(ExportDialog, { props: { projectId: "p1", releaseId: "r1", appName: "Space", version: "1.2.0", existing: [], godot: true }, global: { plugins: [pinia] }, attachTo: document.body });
+    await flushPromises();
+    expect(describedBy(box("Other Linux"))).toEqual(["AppImage made with Godot's Linux export template"]);
+    expect(describedBy(box("Windows 11"))).toEqual(["Portable .exe, no installer (not tested by Studio, unsigned)"]);
+    expect(document.body.textContent).not.toContain("Microsoft's license");
+    expect(document.body.textContent).not.toContain("3 GB");
+    expect(document.querySelector("[role=alert]")).toBeNull();
+    button("Export").click();
+    await flushPromises();
+    expect(commands.startExport).toHaveBeenCalledWith("p1", "r1", ["linux", "windows"], false);
+  });
+
   it("is titled with the app and version, focus starts on the first checkbox, targets say what they make", async () => {
     await setup();
     expect(document.querySelector("[role=dialog] h2")!.textContent).toBe("Export Pacman 1.2.0");

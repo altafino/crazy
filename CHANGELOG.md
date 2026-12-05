@@ -4,7 +4,20 @@ What changed in AI App Studio, newest first. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
-Nothing yet.
+Games: three.js and Godot projects.
+
+### Added
+
+- **Game projects:** the New Project dialog asks what you are making: an **App**, a **three.js game** or a **Godot game**.
+  - A three.js game is the Tauri + Vue app with three.js, a full-window canvas, a fixed-step game loop, keyboard input, a GLTF model loader and a player. It previews, builds, installs and exports like any app.
+  - A Godot game is a Godot 4 project with a 3D starter scene. Preview runs it with Godot; **Build & install** exports it with Godot and packs it into an AppImage, so Install, Activate, Roll back and Uninstall work as for apps; **Export…** makes an AppImage for other Linux systems and a portable Windows `.exe`, on this computer, without Docker or the Microsoft license.
+- **Rules for game projects:** Claude gets engine rules (where game code goes, one loop, how to check a Godot project for script errors) and asset format rules (GLB, PNG, OGG, WAV, and how to load them in each engine).
+- **ArtCraft for games:** a new game project ticks SolidCraft, TextureCraft, MaterialCraft and SoundCraft.
+- **Doctor:** optional rows for Godot 4, Godot's export templates (it checks the folder for your Godot version and whether the Windows template is there) and squashfs-tools.
+
+### Notes
+
+- Opening the project list in an older Studio fails once a Godot game is in it, because older versions don't know the `godot` template. Don't go back to an older Studio after creating a Godot game. three.js games open in older versions as plain apps.
 
 ## [0.7.0] - 2026-11-22
 

@@ -109,6 +109,8 @@ esac
 struct FakeToolchain {
     env: Mutex<Vec<(String, String)>>,
     bin: PathBuf,
+    /// Only Godot exports read the doctor report (their tools are on the host).
+    report: Mutex<Option<DoctorReport>>,
 }
 
 impl FakeToolchain {
@@ -124,7 +126,8 @@ impl Toolchain for FakeToolchain {
         &self,
         _force: bool,
     ) -> Pin<Box<dyn std::future::Future<Output = DoctorReport> + Send + '_>> {
-        Box::pin(async { unreachable!("exports never read the doctor report") })
+        let report = self.report.lock().unwrap().clone();
+        Box::pin(async move { report.expect("Tauri exports never read the doctor report") })
     }
 
     fn spawn_env(&self) -> Vec<(String, String)> {
@@ -154,15 +157,36 @@ struct Ex {
 }
 
 fn ex() -> Ex {
+    ex_of(TemplateId::TauriVue)
+}
+
+fn ex_of(template: TemplateId) -> Ex {
     let tmp = TempDir::new().unwrap();
     let bin = tmp.path().join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(bin.join("docker"), DOCKER).unwrap();
     fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
     let dir = tmp.path().join("project");
-    fs::create_dir_all(dir.join("src-tauri")).unwrap();
-    fs::write(dir.join("pnpm-lock.yaml"), "").unwrap();
-    fs::write(dir.join("src-tauri/tauri.conf.json"), CONF).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    if template == TemplateId::Godot {
+        fs::write(dir.join("project.godot"), GODOT_PROJECT).unwrap();
+        fs::write(dir.join("icon.png"), "png").unwrap();
+        for (name, body) in [("godot", GODOT), ("mksquashfs", MKSQUASHFS)] {
+            fs::write(bin.join(name), body).unwrap();
+            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let runtime = tmp
+            .path()
+            .join("xdg/tauri")
+            .join(format!("runtime-{}", std::env::consts::ARCH));
+        fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+        fs::copy("/usr/bin/true", runtime).unwrap();
+        fs::copy("/usr/bin/true", tmp.path().join("elf")).unwrap();
+    } else {
+        fs::create_dir_all(dir.join("src-tauri")).unwrap();
+        fs::write(dir.join("pnpm-lock.yaml"), "").unwrap();
+        fs::write(dir.join("src-tauri/tauri.conf.json"), CONF).unwrap();
+    }
     fs::write(dir.join("README.md"), "hello\n").unwrap();
 
     let env: Vec<(String, String)> = vec![
@@ -180,13 +204,21 @@ fn ex() -> Ex {
             tmp.path().join("go").display().to_string(),
         ),
         ("FAKE_TAG".into(), "v1".into()),
+        (
+            "FAKE_ELF".into(),
+            tmp.path().join("elf").display().to_string(),
+        ),
+        (
+            "XDG_CACHE_HOME".into(),
+            tmp.path().join("xdg").display().to_string(),
+        ),
     ];
     let db = Arc::new(Db::open_in_memory().unwrap());
     db.insert_project(&NewProject {
         id: "proj1".into(),
         name: "a".into(),
         slug: "a".into(),
-        template_id: TemplateId::TauriVue,
+        template_id: template,
         app_id: "com.x.a".into(),
         workspace_path: dir.display().to_string(),
         pending_op: None,
@@ -227,6 +259,10 @@ fn ex() -> Ex {
     let tc = Arc::new(FakeToolchain {
         env: Mutex::new(env),
         bin,
+        report: Mutex::new(
+            (template == TemplateId::Godot)
+                .then(|| crate::services::builds::tests::godot_report(&[])),
+        ),
     });
     let svc = BuildService::new(BuildDeps {
         db: db.clone(),
@@ -1091,4 +1127,154 @@ async fn clearing_the_caches_is_refused_while_an_export_runs() {
         calls.contains(&"image rm -f ai-app-studio-export:abc123".to_owned()),
         "{calls:?}"
     );
+}
+
+// -------------------------------------------------------------- Godot games
+
+const GODOT_PROJECT: &str =
+    "config_version=5\n\n[application]\n\nconfig/name=\"Space Game\"\nconfig/version=\"0.1.0\"\n";
+
+/// Logs each call and the saved source's version; the Linux export copies $FAKE_ELF, the
+/// Windows one writes a PE header, or ($FAKE_WINDOWS=notemplates) Godot's message and no file.
+const GODOT: &str = r##"#!/bin/bash
+echo "godot $*" >> "$FAKE_LOG"
+case "$*" in *--import*) grep config/version "$3/project.godot" >> "$FAKE_LOG"; exit 0;; esac
+for last; do :; done
+case "$*" in
+  *"Windows Desktop"*)
+    [ "$FAKE_WINDOWS" = notemplates ] && { echo "No export template found at the expected path:" >&2; exit 0; }
+    printf 'MZ windows' > "$last";;
+  *) cp "$FAKE_ELF" "$last";;
+esac
+"##;
+
+const MKSQUASHFS: &str = r##"#!/bin/bash
+echo "mksquashfs $1" >> "$FAKE_LOG"
+printf 'hsqs' > "$2"
+"##;
+
+#[tokio::test]
+async fn a_godot_export_runs_on_the_host_without_docker_or_a_license() {
+    let x = ex_of(TemplateId::Godot);
+    let mut events = x.svc.subscribe();
+    // No license accepted and none offered: Godot doesn't need Microsoft's build tools.
+    let started = x.start(&BOTH, false).await.unwrap();
+    assert!(!started.export.as_ref().unwrap().first_run);
+    let s = x.finished().await;
+    assert_eq!(s.state, JobState::Succeeded, "{:?}", s.error_message);
+    assert!(settings::export_license_accepted_at(&x.db).is_none());
+
+    let ex = x.exports("1.0.0");
+    let appimage = ex.join(format!(
+        "linux/game-1.0.0-{}.AppImage",
+        std::env::consts::ARCH
+    ));
+    let bytes = fs::read(&appimage).unwrap();
+    assert!(bytes.starts_with(b"\x7fELF") && bytes.ends_with(b"hsqs"));
+    assert_eq!(
+        fs::metadata(&appimage).unwrap().permissions().mode() & 0o111,
+        0o111
+    );
+    let exe = ex.join("windows/game-1.0.0-windows-x86_64.exe");
+    assert!(read(&exe).starts_with("MZ"));
+    assert!(read(ex.join("windows/SHA256SUMS")).contains("  game-1.0.0-windows-x86_64.exe\n"));
+    let listed = x.svc.list_release_exports("proj1").unwrap();
+    assert_eq!(listed[0].targets[0].files[0].kind, ExportFileKind::AppImage);
+    assert_eq!(
+        listed[0].targets[1].files[0].kind,
+        ExportFileKind::WindowsExe
+    );
+
+    // Godot ran on the saved source with the release's version; Docker was never called.
+    let calls = x.calls();
+    assert!(
+        calls.iter().all(|c| c.starts_with("godot ")
+            || c.starts_with("mksquashfs ")
+            || c.starts_with("config/version")),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&"config/version=\"1.0.0\"".to_owned()),
+        "{calls:?}"
+    );
+    assert!(calls.iter().any(|c| c.contains("--export-release Linux ")));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("--export-release Windows Desktop "))
+    );
+    let src = x
+        .paths
+        .data_dir
+        .join("tmp")
+        .join(format!("export-{}", s.job_id));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains(&format!("--path {}", src.display())))
+    );
+    assert!(read(x.dir().join("project.godot")).contains("config/version=\"0.1.0\""));
+    x.no_leftovers();
+
+    let mut phases = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        if let BuildEvent::Status(st) = e
+            && let Some(p) = st.phase
+            && phases.last() != Some(&p)
+        {
+            phases.push(p);
+        }
+    }
+    assert_eq!(
+        phases,
+        [
+            BuildPhase::Preflight,
+            BuildPhase::Installing,
+            BuildPhase::ExportLinux,
+            BuildPhase::ExportWindows
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_godot_windows_export_without_templates_fails_on_its_own() {
+    let x = ex_of(TemplateId::Godot);
+    x.set("FAKE_WINDOWS", "notemplates");
+    let s = x.export(&BOTH).await;
+    assert_eq!(s.state, JobState::Failed);
+    let results = x.results(&s.job_id);
+    assert!(results[0].ok);
+    assert_eq!(
+        results[1].message.as_deref(),
+        Some(crate::services::builds::godot::NO_TEMPLATES)
+    );
+    assert!(x.exports("1.0.0").join("linux").is_dir());
+    assert!(!x.exports("1.0.0").join("windows").exists());
+}
+
+#[tokio::test]
+async fn a_godot_export_needs_godot() {
+    let x = ex_of(TemplateId::Godot);
+    *x.tc.report.lock().unwrap() = Some(crate::services::builds::tests::godot_report(&["godot"]));
+    let err = x.start(&[ExportTarget::Linux], false).await.unwrap_err();
+    assert!(
+        matches!(&err, BuildError::Export(m) if m == "Export needs Godot 4 (optional, Godot games): sudo pacman -S godot"),
+        "{err:?}"
+    );
+    assert!(x.calls().is_empty());
+}
+
+#[test]
+fn exe_files_are_installers_only_when_named_setup() {
+    use super::job::kind_of;
+    assert_eq!(
+        kind_of("app_1.0.0_x64-setup.exe"),
+        Some(ExportFileKind::Nsis)
+    );
+    assert_eq!(
+        kind_of("game-1.0.0-windows-x86_64.exe"),
+        Some(ExportFileKind::WindowsExe)
+    );
+    assert_eq!(kind_of("a.AppImage"), Some(ExportFileKind::AppImage));
+    assert_eq!(kind_of("SHA256SUMS"), None);
 }

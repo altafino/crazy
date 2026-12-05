@@ -77,7 +77,7 @@ It is **not** a no-code builder and not a cloud service. Every project is an ord
     └────────────── ask for changes ◀────────┘
 ```
 
-1. **New project:** a name, a description and a template (Tauri 2 + Vue 3, optionally with a SQLite database and a GitHub repository).
+1. **New project:** a name, a description and a kind: an app (Tauri 2 + Vue 3, optionally with a SQLite database), a three.js game or a Godot game, optionally with a GitHub repository.
 2. **Chat:** Claude Code plans or edits; you approve each step in the timeline.
 3. **Review:** the Changes tab shows what the run changed, and you can revert any of it.
 4. **Preview:** try the app in its own window and ask for fixes.
@@ -231,6 +231,19 @@ With the [ArtCraft](https://getartcraft.com/apps) creative apps installed, Claud
 - The timeline shows each Craft step in plain words, with the files it wrote. The first use of an app shows "Preparing <App> (first use)…" while its AppImage unpacks.
 - Supported apps: PhotoCraft, VectorCraft, SoundCraft, DeckCraft, CADCraft, SolidCraft, GridCraft, TextureCraft, MaterialCraft, FilmCraft, EffectCraft, AniCraft, FigCraft, DesignCraft, LightCraft, PdfCraft, WordCraft and Craft Anything.
 
+### Games
+
+The New Project dialog offers two game kinds besides **App**:
+
+- **three.js game:** the Tauri + Vue app with three.js added. Game code lives in `src/game/` (renderer and fixed-step loop in `Game.ts`, keyboard input, a GLTF model loader and a player); Vue only draws the HUD. Models, textures and sounds go in `assets/` and are imported as `@assets/ship.glb?url`. Everything else (preview, builds, installs, exports) works as for an app.
+- **Godot game:** a Godot 4 project (GDScript, the GL Compatibility renderer) with a 3D starter scene, a player you can move and input actions set up in code. It needs [Godot 4.3 or newer](https://godotengine.org/download/linux/) and, for builds and exports, Godot's export templates (in the Godot editor: **Editor › Manage Export Templates › Download and Install**) and `squashfs-tools`. The Doctor lists all three under Optional tools.
+  - **Preview** imports the project, then runs it with `godot --path`. Script errors and crashes show in the preview log like build errors do.
+  - **Build & install** exports the game with Godot's "Linux" preset and packs it into an AppImage, so Install, Activate, Roll back and Uninstall work as for an app.
+  - **Exports** run on this computer, not in Docker, and need no Microsoft license: an AppImage for other Linux systems and a portable Windows `.exe` (no installer). The Windows export needs Godot's Windows export template.
+  - A Godot game can't have a SQLite database; save game data under `user://` (each game gets its own folder, named after it).
+
+For both kinds Claude gets rules for the engine (where code goes, one game loop, how to check a Godot project for script errors) and for asset formats: GLB models, PNG textures, OGG music and WAV sound effects. With ArtCraft switched on, a new game project ticks SolidCraft, TextureCraft, MaterialCraft and SoundCraft instead of the 2D apps.
+
 ### Exports for other systems
 
 A release can also be built for people on other systems. On the Releases tab, press **Export…** on the active release (or **⋯ › Export for other systems…** on any kept release) and pick:
@@ -291,7 +304,9 @@ src/components/preview/  phase stepper, log view
 src/components/releases/ release table, build dialog and stepper, export dialog
 src/components/github/   GitHub tab parts, sign-in code
 src/components/database/ table browser, backups
-templates/tauri-vue/     template copied into every new project
+templates/tauri-vue/     template copied into every new app
+templates/three-game/    three.js overlay copied over tauri-vue for three.js games
+templates/godot-game/    Godot 4 template for Godot games
 DESIGN.md                design system: tokens, components, rules
 docs/decisions/          decision records
 docs/design/             reference mockups
@@ -314,7 +329,8 @@ docs/design/             reference mockups
 - **White preview window on first start (NVIDIA + Wayland, WebKitGTK):** WebKit can get a 404 from Vite for images imported from `public/` by absolute path (`<img src="/logo.svg">` in a `.vue` file) on the first load, and the app never mounts. Right-click → Reload in the app window fixes it for that session; importing images from `src/assets` (relative paths) avoids it. New projects do this.
 - **Database row counts:** the query time limit can't stop a plain row count, so a very large table can still take a moment to count; filters and pages are stopped at the limit.
 - **Screenshots** need an X display (XWayland on GNOME): Preview and the release test launch run the app with `GDK_BACKEND=x11`, so under fractional scaling the preview window can look softer than the installed app. Without `DISPLAY`, the app runs as before and no screenshots are taken.
-- **Preview** only handles Tauri projects. The free-port override applies when the dev command is the template's `pnpm dev`; other projects run their dev command unchanged on their own port.
+- **Godot games** need Godot installed on this computer; Studio doesn't bundle it. Their release test launch and screenshots expect the game to open an X11 window (Preview passes `--display-driver x11` when screenshots are on). Their `user://` save data is not part of app data backups yet.
+- **Preview** handles Tauri projects and Godot games. The free-port override applies when the dev command is the template's `pnpm dev`; other projects run their dev command unchanged on their own port.
 - **Scope so far:** Claude Code is the only agent, and attachments work only with it. GitHub support covers one repository per project and its current branch: no tags, GitHub Releases, pull requests or CI results (PRD F12 P1).
 - **Platforms:** Studio itself runs on Linux only for now (it can export apps for Windows). Final project creation renames a temp folder onto an empty target, which works on Linux but would need changes on Windows.
 

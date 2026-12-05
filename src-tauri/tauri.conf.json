@@ -42,7 +42,9 @@
     "category": "DeveloperTool",
     "shortDescription": "Create, build and install your own apps with AI coding agents",
     "resources": {
-      "../templates/tauri-vue/": "templates/tauri-vue/"
+      "../templates/tauri-vue/": "templates/tauri-vue/",
+      "../templates/three-game/": "templates/three-game/",
+      "../templates/godot-game/": "templates/godot-game/"
     }
   },
   "mainBinaryName": "ai-app-studio"

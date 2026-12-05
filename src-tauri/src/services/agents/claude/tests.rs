@@ -1015,3 +1015,41 @@ fn database_rules_are_appended_only_for_projects_with_the_entry() {
     assert!(with[i + 1].contains("src-tauri/migrations/NNNN_name.sql"));
     assert!(with[i + 1].contains("dev/app.db"));
 }
+
+#[test]
+fn game_rules_are_appended_for_game_projects() {
+    use crate::domain::{GameEntry, ProjectMeta, TemplateId};
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = request(SessionMode::Changes);
+    r.project_dir = dir.path().to_path_buf();
+    let prompt = |r: &RunRequest| {
+        let a = build_argv(&profile(), r, Transport::Live);
+        let i = a
+            .iter()
+            .position(|x| x == "--append-system-prompt")
+            .unwrap();
+        a[i + 1].clone()
+    };
+
+    let mut meta = ProjectMeta::new("A", "a", TemplateId::TauriVue, "com.x.a");
+    meta.write(dir.path()).unwrap();
+    assert_eq!(
+        prompt(&r),
+        DEFAULT_INSTRUCTIONS_FOR_TEST,
+        "apps get no game rules"
+    );
+
+    meta.game = Some(GameEntry {
+        engine: "three".into(),
+    });
+    meta.write(dir.path()).unwrap();
+    let three = prompt(&r);
+    assert!(three.starts_with(DEFAULT_INSTRUCTIONS_FOR_TEST));
+    assert!(three.contains("three.js") && three.contains("GLB"));
+
+    let godot = ProjectMeta::new("G", "g", TemplateId::Godot, "com.x.g");
+    godot.write(dir.path()).unwrap();
+    let text = prompt(&r);
+    assert!(text.contains("Godot 4") && text.contains("res://assets/"));
+    assert!(!text.contains("three.js"));
+}

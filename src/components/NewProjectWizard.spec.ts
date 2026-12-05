@@ -156,6 +156,42 @@ describe("NewProjectWizard", () => {
     expect(w.find("button[aria-label='Remove app icon']").exists()).toBe(false);
   });
 
+  it("kind: App by default; a three.js game is sent with its kind and keeps the database box", async () => {
+    commands.createProject!.mockImplementation(() => ok(project({ kind: "threeGame" })));
+    const w = setup();
+    const radio = (k: string) => w.get<HTMLInputElement>(`input[name=np-kind][value=${k}]`);
+    expect(radio("app").element.checked).toBe(true);
+    expect(w.text()).toContain("What should this app do?");
+    await radio("threeGame").setValue(true);
+    expect(w.text()).toContain("What should this game be?");
+    expect(w.find("#np-db-hint").exists()).toBe(true);
+    await w.get("#np-name").setValue("Space Run");
+    await settle();
+    expect(commands.validateNewProject).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "threeGame" }));
+    await w.get("form").trigger("submit");
+    await flushPromises();
+    expect(commands.createProject).toHaveBeenCalledWith(expect.objectContaining({ kind: "threeGame" }));
+  });
+
+  it("kind: a Godot game hides the database box, never sends one and warns when Godot is missing", async () => {
+    commands.createProject!.mockImplementation(() => ok(project({ kind: "godotGame", templateId: "godot" })));
+    commands.runDoctor!.mockImplementation(() =>
+      ok({ shell: {}, tools: [{ id: "godot", name: "Godot 4", state: "missing", hint: "install" }], graphics: {}, warnings: [], checkedAt: 0 }),
+    );
+    const w = setup();
+    await w.get<HTMLInputElement>("#np-db-hint").element.previousElementSibling!.querySelector("input")!.click();
+    await w.get<HTMLInputElement>("input[name=np-kind][value=godotGame]").setValue(true);
+    await flushPromises();
+    expect(w.find("#np-db-hint").exists()).toBe(false);
+    expect(commands.runDoctor).toHaveBeenCalledWith(false);
+    expect(w.text()).toContain("Godot isn't installed");
+    await w.get("#np-name").setValue("Cave Quest");
+    await settle();
+    await w.get("form").trigger("submit");
+    await flushPromises();
+    expect(commands.createProject).toHaveBeenCalledWith(expect.objectContaining({ kind: "godotGame", database: false }));
+  });
+
   it("sends database: true when ticked", async () => {
     commands.createProject!.mockImplementation(() => ok(project()));
     const w = setup();

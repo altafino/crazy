@@ -120,7 +120,132 @@ pub(super) const TOOLS: &[ToolSpec] = &[
             file: "libfuse.so.2",
         },
     },
+    ToolSpec {
+        // Optional: only Godot games need it (preview, builds, exports).
+        id: GODOT,
+        name: "Godot 4 (optional, Godot games)",
+        hint: "sudo pacman -S godot (optional: for Godot games; 4.3 or newer)",
+        probe: cmd("godot"),
+    },
+    ToolSpec {
+        // Optional: packs a Godot game's Linux export into an AppImage.
+        id: "mksquashfs",
+        name: "squashfs-tools (optional, Godot games)",
+        hint: "sudo pacman -S squashfs-tools (optional: for Godot game releases)",
+        probe: Probe::Command {
+            binary: "mksquashfs",
+            args: &["-version"],
+        },
+    },
 ];
+
+pub(crate) const GODOT: &str = "godot";
+/// The derived row for Godot's export templates (no binary to probe).
+pub(crate) const GODOT_TEMPLATES: &str = "godot-templates";
+const GODOT_TEMPLATES_NAME: &str = "Godot export templates (optional, Godot games)";
+/// The template Studio's Linux release builds need, and the Windows export's.
+pub(crate) const GODOT_LINUX_TEMPLATE: &str = "linux_release.x86_64";
+pub(crate) const GODOT_WINDOWS_TEMPLATE: &str = "windows_release_x86_64.exe";
+
+/// Godot names its export templates folder after its version without the build suffix:
+/// `4.3.stable.arch_linux` -> `4.3.stable`, `4.3.1.stable.mono.official.x` -> `4.3.1.stable.mono`.
+pub(crate) fn godot_templates_version(version_line: &str) -> Option<String> {
+    let mut parts = version_line.trim().split('.');
+    let mut out: Vec<&str> = Vec::new();
+    for p in parts.by_ref() {
+        if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
+            out.push(p);
+        } else {
+            if out.len() < 2 || p.is_empty() {
+                return None;
+            }
+            out.push(p);
+            break;
+        }
+    }
+    if out.len() < 3 {
+        return None;
+    }
+    if parts.next() == Some("mono") {
+        out.push("mono");
+    }
+    Some(out.join("."))
+}
+
+/// Folders Godot keeps export templates in: the data folder, and the Flatpak's.
+pub(crate) fn godot_templates_roots(env: &[(String, String)]) -> Vec<PathBuf> {
+    let get = |k: &str| {
+        env.iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| PathBuf::from(v))
+    };
+    let home = get("HOME");
+    let data = get("XDG_DATA_HOME")
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
+    let mut roots: Vec<PathBuf> = data
+        .into_iter()
+        .map(|d| d.join("godot/export_templates"))
+        .collect();
+    if let Some(h) = home {
+        roots.push(h.join(".var/app/org.godotengine.Godot/data/godot/export_templates"));
+    }
+    roots
+}
+
+/// The export templates folder for this Godot, when it has the Linux template.
+pub(crate) fn godot_templates_dir(
+    godot_version: &str,
+    env: &[(String, String)],
+) -> Option<PathBuf> {
+    let v = godot_templates_version(godot_version)?;
+    godot_templates_roots(env)
+        .into_iter()
+        .map(|r| r.join(&v))
+        .find(|d| d.join(GODOT_LINUX_TEMPLATE).is_file())
+}
+
+/// The `godot-templates` row, from the `godot` row: installed when the Linux template for this
+/// Godot version is there (Windows exports check for theirs).
+pub(super) fn godot_templates(godot: Option<&ToolStatus>, env: &[(String, String)]) -> ToolStatus {
+    let row = |state| ToolStatus {
+        id: GODOT_TEMPLATES.into(),
+        name: GODOT_TEMPLATES_NAME.into(),
+        state,
+    };
+    let version = match godot.map(|g| &g.state) {
+        Some(ToolState::Installed { version, .. }) => version.clone(),
+        _ => {
+            return row(ToolState::Missing {
+                hint: "Install Godot 4 first (optional: for Godot games)".into(),
+            });
+        }
+    };
+    let Some(v) = godot_templates_version(&version) else {
+        return row(ToolState::Misconfigured {
+            path: None,
+            reason: format!("can't tell the export templates version from Godot's \"{version}\""),
+        });
+    };
+    let get_hint = format!(
+        "In the Godot editor: Editor > Manage Export Templates > Download and Install (templates {v})"
+    );
+    match godot_templates_dir(&version, env) {
+        None => row(ToolState::Missing { hint: get_hint }),
+        Some(dir) => {
+            let windows = dir.join(GODOT_WINDOWS_TEMPLATE).is_file();
+            row(ToolState::Installed {
+                version: if windows {
+                    v
+                } else {
+                    format!("{v} (Linux only)")
+                },
+                path: dir.display().to_string(),
+                source: ToolSource::System,
+            })
+        }
+    }
+}
 
 const LIB_DIRS: &[&str] = &["/usr/lib", "/usr/lib64"];
 

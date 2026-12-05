@@ -1,7 +1,7 @@
 //! ArtCraft Crafting Apps: which ones are installed and how to start them (eng review D5, D7).
 //! One catalog drives detection, Doctor and the agent; an app is "wired" when its headless
 //! `<id>-cli mcp` launch was verified, and confined when it accepts `--automation-write-root`.
-use crate::domain::{CraftsEntry, ProjectMeta};
+use crate::domain::{CraftsEntry, ProjectKind, ProjectMeta};
 use crate::platform::appimage::host_env;
 use crate::services::agents::{McpServerSpec, RunRequest};
 use crate::services::diagnostics::{
@@ -383,8 +383,19 @@ async fn detect_in(
     d
 }
 
-/// Pre-ticked when a project turns ArtCraft on (eng D9): the game-asset apps.
+/// Pre-ticked when a project turns ArtCraft on (eng D9): the 2D asset apps for an app.
 pub(crate) const DEFAULT_APPS: &[&str] = &["photocraft", "vectorcraft", "soundcraft"];
+/// The same for a 3D game (three.js or Godot): models, textures, materials and sound.
+pub(crate) const GAME_DEFAULT_APPS: &[&str] =
+    &["solidcraft", "texturecraft", "materialcraft", "soundcraft"];
+
+pub(crate) fn default_apps(kind: ProjectKind) -> &'static [&'static str] {
+    if kind.is_game() {
+        GAME_DEFAULT_APPS
+    } else {
+        DEFAULT_APPS
+    }
+}
 
 /// One checkbox row of the ArtCraft popover (design D21, D22).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, specta::Type)]
@@ -435,6 +446,7 @@ pub(crate) fn apps_view(
     detection: &Detection,
     chosen: Option<&CraftsEntry>,
     extract_root: &Path,
+    kind: ProjectKind,
 ) -> CraftAppsView {
     let ticked = |id: &str| chosen.is_some_and(|c| c.apps.iter().any(|a| a == id));
     let mut view = CraftAppsView {
@@ -470,7 +482,7 @@ pub(crate) fn apps_view(
                     false,
                     needs_unpack(extract_root, spec, install),
                 ));
-                if DEFAULT_APPS.contains(&spec.id) {
+                if default_apps(kind).contains(&spec.id) {
                     view.defaults.push(spec.id.into());
                 }
             }
@@ -1057,6 +1069,7 @@ mod tests {
             &detection,
             Some(&entry(&["photocraft", "soundcraft"])),
             Path::new("/nonexistent"),
+            ProjectKind::App,
         );
 
         assert!(v.enabled);
@@ -1195,10 +1208,48 @@ mod tests {
             ],
             ..Detection::default()
         };
-        let v = apps_view(&detection, None, Path::new("/nonexistent"));
+        let v = apps_view(
+            &detection,
+            None,
+            Path::new("/nonexistent"),
+            ProjectKind::App,
+        );
         assert!(!v.enabled);
         assert!(v.apps.iter().all(|r| !r.ticked && !r.missing));
         assert_eq!(v.defaults, ["vectorcraft", "soundcraft"], "catalog order");
+    }
+
+    #[test]
+    fn games_default_to_the_3d_apps() {
+        let detection = Detection {
+            apps: [
+                "photocraft",
+                "soundcraft",
+                "solidcraft",
+                "texturecraft",
+                "materialcraft",
+            ]
+            .map(|id| detected(id, InstallKind::Flatpak, "1.0.0"))
+            .into(),
+            ..Detection::default()
+        };
+        let root = Path::new("/nonexistent");
+        for kind in [ProjectKind::ThreeGame, ProjectKind::GodotGame] {
+            let v = apps_view(&detection, None, root, kind);
+            assert_eq!(
+                v.defaults,
+                ["soundcraft", "solidcraft", "texturecraft", "materialcraft"],
+                "{kind:?}, catalog order"
+            );
+        }
+        let v = apps_view(&detection, None, root, ProjectKind::App);
+        assert_eq!(v.defaults, ["photocraft", "soundcraft"]);
+        for id in GAME_DEFAULT_APPS {
+            assert!(
+                CATALOG.iter().any(|s| s.id == *id),
+                "{id} is in the catalog"
+            );
+        }
     }
 
     #[test]
@@ -1948,7 +1999,7 @@ mod tests {
         let first_use =
             |v: &CraftAppsView, id: &str| v.apps.iter().find(|a| a.id == id).unwrap().first_use;
 
-        let before = apps_view(&detection, None, &root);
+        let before = apps_view(&detection, None, &root, ProjectKind::App);
         assert!(first_use(&before, "cadcraft"), "not unpacked yet");
         assert!(!first_use(&before, "photocraft"), "Flatpaks never unpack");
 
@@ -1956,7 +2007,10 @@ mod tests {
             .ensure_extracted(spec("cadcraft"), &appimage_install(&image), &unpack_env())
             .await
             .unwrap();
-        assert!(!first_use(&apps_view(&detection, None, &root), "cadcraft"));
+        assert!(!first_use(
+            &apps_view(&detection, None, &root, ProjectKind::App),
+            "cadcraft"
+        ));
     }
 
     fn test_request() -> RunRequest {

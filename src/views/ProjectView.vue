@@ -11,7 +11,7 @@ import PlanTab from "./PlanTab.vue";
 import { usePlanStore } from "../stores/plan";
 import { useGithubStore } from "../stores/github";
 import { useSyncStore } from "../stores/sync";
-import { TEMPLATE_LABELS } from "../lib/call";
+import { projectLabel } from "../lib/call";
 import { useNavStore, type ProjectTab } from "../stores/nav";
 import { useProjectsStore } from "../stores/projects";
 import { usePreviewStore } from "../stores/preview";
@@ -153,7 +153,7 @@ function onTabKey(e: KeyboardEvent) {
         <h1>{{ project.name }}</h1>
         <p class="meta">
           <span class="mono muted path" :title="project.workspacePath">{{ project.workspacePath }}</span>
-          <span class="badge">{{ TEMPLATE_LABELS[project.templateId] }}</span>
+          <span class="badge">{{ projectLabel(project) }}</span>
         </p>
       </div>
       <label v-if="showPicker" class="picker">

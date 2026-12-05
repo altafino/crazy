@@ -56,14 +56,16 @@ async fn view(st: &AppState, project_id: String) -> Result<CraftAppsView, Comman
         st.home.as_deref(),
     )
     .await;
-    let chosen = blocking(move || {
+    let (chosen, kind) = blocking(move || {
         let meta = ProjectMeta::read(&dir).map_err(|e| CommandError::msg(e.to_string()))?;
-        Ok(meta.and_then(|m| m.crafts))
+        let kind = meta.as_ref().map(ProjectMeta::kind).unwrap_or_default();
+        Ok((meta.and_then(|m| m.crafts), kind))
     })
     .await?;
     Ok(crafts::apps_view(
         &detection,
         chosen.as_ref(),
         &st.paths.cache_dir.join(crafts::EXTRACT_DIR),
+        kind,
     ))
 }

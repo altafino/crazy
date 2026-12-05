@@ -1,6 +1,7 @@
 //! ProjectService: create, import, list, relink. Sole writer of project rows and
 //! `.ai-app-studio/project.json`.
 
+pub(crate) mod godot;
 pub(crate) mod icon;
 pub(crate) mod plan;
 pub(crate) mod tauri;
@@ -14,8 +15,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use crate::domain::{
-    DatabaseEntry, FieldError, ImportOutcome, MetaError, NewProjectRequest, ProjectMeta,
-    ProjectState, ProjectSummary, TemplateId,
+    DatabaseEntry, FieldError, GameEntry, ImportOutcome, MetaError, NewProjectRequest, ProjectKind,
+    ProjectMeta, ProjectState, ProjectSummary, THREE_ENGINE, TemplateId,
 };
 use crate::persistence::{Db, DbError, NewProject, PendingOp, ProjectRow};
 use crate::security::{self, Invalid};
@@ -24,6 +25,9 @@ use crate::services::github::{self, GhError, GhService};
 
 const TEMP_PREFIX: &str = ".ai-app-studio-creating-";
 const TAURI_CONF: &str = "src-tauri/tauri.conf.json";
+/// The other templates sit next to `template_dir` (tauri-vue) in the bundled `templates/`.
+const THREE_TEMPLATE: &str = "three-game";
+const GODOT_TEMPLATE: &str = "godot-game";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ProjectError {
@@ -114,6 +118,11 @@ impl ProjectService {
         }
     }
 
+    /// A bundled template next to the Tauri + Vue one.
+    fn template(&self, name: &str) -> PathBuf {
+        self.template_dir.with_file_name(name)
+    }
+
     /// All problems with a create request at once; empty when it is acceptable.
     pub(crate) fn validate_new(&self, req: &NewProjectRequest) -> Vec<FieldError> {
         self.plan(req).err().unwrap_or_default()
@@ -140,6 +149,15 @@ impl ProjectService {
                 )),
                 Err(e) => errors.push(field("slug", Invalid(e.to_string()))),
             }
+        }
+
+        if req.database && req.kind == ProjectKind::GodotGame {
+            errors.push(FieldError {
+                field: "database".into(),
+                message:
+                    "A Godot game keeps its data with Godot (user://), not in a SQLite database"
+                        .into(),
+            });
         }
 
         if let Some(gh) = &req.create_github {
@@ -223,12 +241,16 @@ impl ProjectService {
 
     pub(crate) fn create(&self, req: &NewProjectRequest) -> Result<ProjectSummary, ProjectError> {
         let plan = self.plan(req).map_err(ProjectError::Validation)?;
-        let mut meta = ProjectMeta::new(
-            &plan.name,
-            &plan.slug,
-            TemplateId::TauriVue,
-            &plan.identifier,
-        );
+        let template = match req.kind {
+            ProjectKind::GodotGame => TemplateId::Godot,
+            ProjectKind::App | ProjectKind::ThreeGame => TemplateId::TauriVue,
+        };
+        let mut meta = ProjectMeta::new(&plan.name, &plan.slug, template, &plan.identifier);
+        if req.kind == ProjectKind::ThreeGame {
+            meta.game = Some(GameEntry {
+                engine: THREE_ENGINE.into(),
+            });
+        }
         if req.database {
             meta.database = Some(DatabaseEntry {
                 engine: ENGINE_SQLITE.into(),
@@ -272,17 +294,30 @@ impl ProjectService {
         init_git: bool,
         icon_source: Option<&Path>,
     ) -> Result<(), ProjectError> {
-        template::copy_template(&self.template_dir, dir)?;
-        template::apply_database(dir, meta.database.is_some())?;
-        template::substitute(
-            dir,
-            &template::Params {
-                name: &meta.name,
-                slug: &meta.slug,
-                identifier: &meta.app_id,
-                cargo_name: &security::cargo_name(&meta.slug),
-            },
-        )?;
+        let cargo_name = security::cargo_name(&meta.slug);
+        let params = template::Params {
+            name: &meta.name,
+            slug: &meta.slug,
+            identifier: &meta.app_id,
+            cargo_name: &cargo_name,
+        };
+        match meta.kind() {
+            ProjectKind::GodotGame => {
+                template::copy_template(&self.template(GODOT_TEMPLATE), dir)?;
+                template::substitute_godot(dir, &params)?;
+            }
+            kind => {
+                template::copy_template(&self.template_dir, dir)?;
+                if kind == ProjectKind::ThreeGame {
+                    // The overlay replaces the app's start page and Vite config.
+                    template::copy_template(&self.template(THREE_TEMPLATE), dir)?;
+                    template::add_three_deps(dir)?;
+                    template::game_window(dir)?;
+                }
+                template::apply_database(dir, meta.database.is_some())?;
+                template::substitute(dir, &params)?;
+            }
+        }
         // Before the first commit, so the initial commit already has the chosen icon.
         if let Some(src) = icon_source {
             icon::set_icon(dir, src)?;
@@ -367,6 +402,8 @@ impl ProjectService {
         let (template, name, identifier) = if conf.is_file() {
             let (name, id) = read_conf(&conf)?;
             (TemplateId::TauriVue, name, id)
+        } else if let Some(cfg) = godot::read_project_godot(dir) {
+            (TemplateId::Godot, cfg.name, None)
         } else {
             (TemplateId::Existing, None, None)
         };
@@ -609,7 +646,7 @@ fn display_name(raw: &str) -> String {
 }
 
 fn summarize(row: ProjectRow) -> ProjectSummary {
-    let state = state_of(&row);
+    let (state, kind) = state_of(&row);
     ProjectSummary {
         id: row.id,
         name: row.name,
@@ -619,22 +656,31 @@ fn summarize(row: ProjectRow) -> ProjectSummary {
         workspace_path: row.workspace_path,
         archived: row.archived,
         supports_operations: row.template_id.supports_operations(),
+        kind,
         state,
     }
 }
 
-/// project.json wins; this only reports where tauri.conf.json disagrees.
-fn state_of(row: &ProjectRow) -> ProjectState {
+/// The state, and the kind from project.json (the template's when it can't be read).
+fn state_of(row: &ProjectRow) -> (ProjectState, ProjectKind) {
     let dir = Path::new(&row.workspace_path);
+    let fallback = ProjectKind::of_template(row.template_id);
     if !dir.is_dir() {
-        return ProjectState::MissingWorkspace;
+        return (ProjectState::MissingWorkspace, fallback);
     }
-    let mismatch = |detail: String| ProjectState::MetadataMismatch { detail };
-    let meta = match ProjectMeta::read(dir) {
-        Ok(Some(m)) => m,
-        Ok(None) => return mismatch("project.json is missing".into()),
-        Err(e) => return mismatch(e.to_string()),
-    };
+    match ProjectMeta::read(dir) {
+        Ok(Some(meta)) => (conf_state(dir, &meta), meta.kind()),
+        Ok(None) => (mismatch("project.json is missing".into()), fallback),
+        Err(e) => (mismatch(e.to_string()), fallback),
+    }
+}
+
+fn mismatch(detail: String) -> ProjectState {
+    ProjectState::MetadataMismatch { detail }
+}
+
+/// project.json wins; this only reports where tauri.conf.json disagrees.
+fn conf_state(dir: &Path, meta: &ProjectMeta) -> ProjectState {
     if meta.template_id != TemplateId::TauriVue {
         return ProjectState::Ok;
     }
