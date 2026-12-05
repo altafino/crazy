@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 mod docker;
+mod godot;
 mod job;
 #[cfg(test)]
 mod tests;
@@ -89,6 +90,8 @@ pub(crate) enum ExportFileKind {
     Rpm,
     /// The Windows NSIS installer (`*-setup.exe`).
     Nsis,
+    /// A portable Windows program (any other `.exe`; Godot games).
+    WindowsExe,
 }
 
 /// One exported file, from the target folder and its `SHA256SUMS`.

@@ -7,7 +7,7 @@ export const err = (message: string, fieldErrors: { field: string; message: stri
 
 export const project = (over: Partial<ProjectSummary> = {}): ProjectSummary => ({
   id: "p1", name: "Notes", slug: "notes", templateId: "tauri-vue", appId: "dev.studio.notes",
-  workspacePath: "/home/u/Projects/notes", archived: false, supportsOperations: true, state: { kind: "ok" }, ...over,
+  workspacePath: "/home/u/Projects/notes", archived: false, supportsOperations: true, kind: "app", state: { kind: "ok" }, ...over,
 });
 
 export const mockCommands = () => ({

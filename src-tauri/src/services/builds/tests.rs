@@ -1920,3 +1920,267 @@ async fn the_notes_draft_lists_succeeded_changes_runs_since_the_last_release() {
         ("x".repeat(80), 1, Some("1.0.0"))
     );
 }
+
+// ---- Godot games: a fake `godot` exports the fixture ELF, a fake `mksquashfs` writes a few
+// bytes, and the cached runtime is the fixture AppImage, so the packed AppImage is runnable.
+
+/// $FAKE_GODOT: ok (default) copy $FAKE_APPIMAGE to the export path; notemplates: Godot's
+/// message and exit 0 without a file; none: exit 0 without a file; fail: a script error, exit 1;
+/// badimport: --import fails.
+const GODOT_SCRIPT: &str = r##"#!/bin/bash
+echo "godot $*" >> "$FAKE_LOG"
+case "$*" in
+  *--import*) [ "$FAKE_GODOT" = badimport ] && { echo "SCRIPT ERROR: Parse Error: bad" >&2; exit 1; }; echo "Godot Engine v4.3.stable"; exit 0;;
+esac
+for last; do :; done
+case "$FAKE_GODOT" in
+  notemplates) echo "ERROR: Cannot export project with preset \"Linux\" due to configuration errors:" >&2; echo "No export template found at the expected path:" >&2; exit 0;;
+  none) exit 0;;
+  fail) echo "SCRIPT ERROR: Invalid call. Nonexistent function 'foo'." >&2; exit 1;;
+  *) echo "savepack: begin"; cp "$FAKE_APPIMAGE" "$last"; exit 0;;
+esac
+"##;
+
+const MKSQUASHFS_SCRIPT: &str = r##"#!/bin/bash
+echo "mksquashfs $*" >> "$FAKE_LOG"
+[ "$FAKE_SQUASH" = fail ] && { echo "FATAL ERROR: boom" >&2; exit 1; }
+[ -L "$1/AppRun" ] || { echo "no AppRun" >&2; exit 2; }
+printf 'hsqs' > "$2"
+"##;
+
+const GODOT_TOOLS: [(&str, &str, &str); 3] = [
+    (
+        "godot",
+        "Godot 4 (optional, Godot games)",
+        "sudo pacman -S godot",
+    ),
+    (
+        "godot-templates",
+        "Godot export templates",
+        "Editor > Manage Export Templates",
+    ),
+    (
+        "mksquashfs",
+        "squashfs-tools",
+        "sudo pacman -S squashfs-tools",
+    ),
+];
+
+pub(crate) fn godot_report(missing: &[&str]) -> DoctorReport {
+    let mut r = report(now_secs(), missing);
+    for (id, name, hint) in GODOT_TOOLS {
+        r.tools.push(ToolStatus {
+            id: id.into(),
+            name: name.into(),
+            state: if missing.contains(&id) {
+                ToolState::Missing { hint: hint.into() }
+            } else {
+                ToolState::Installed {
+                    version: "4.3".into(),
+                    path: "/x".into(),
+                    source: ToolSource::ShellPath,
+                }
+            },
+        });
+    }
+    r
+}
+
+const PROJECT_GODOT: &str =
+    "config_version=5\n\n[application]\n\nconfig/name=\"Space Game\"\nconfig/version=\"0.3.0\"\n";
+
+fn godot_fx(env: &[(&str, &str)]) -> Fx {
+    let fx = fx_with(
+        TemplateId::Godot,
+        CONF,
+        Arc::new(ByTemplate {
+            tauri: TauriAppImageAdapter,
+            godot: GodotAppImageAdapter,
+        }),
+        env,
+    );
+    let dir = fx.dir();
+    fs::remove_dir_all(dir.join("src-tauri")).unwrap();
+    fs::remove_file(dir.join("pnpm-lock.yaml")).unwrap();
+    fs::write(dir.join("project.godot"), PROJECT_GODOT).unwrap();
+    fs::write(dir.join("icon.png"), "png").unwrap();
+    let bin = fx.tmp.path().join("bin");
+    script(
+        &bin.join("godot"),
+        GODOT_SCRIPT.trim_start_matches("#!/bin/bash\n"),
+    );
+    script(
+        &bin.join("mksquashfs"),
+        MKSQUASHFS_SCRIPT.trim_start_matches("#!/bin/bash\n"),
+    );
+    let runtime = PathBuf::from(fx.env("XDG_CACHE_HOME"))
+        .join("tauri")
+        .join(format!("runtime-{}", std::env::consts::ARCH));
+    fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    fs::copy(fx.env("FAKE_APPIMAGE"), &runtime).unwrap();
+    *fx.tc.report.lock().unwrap() = godot_report(&[]);
+    fx
+}
+
+fn godot_env<'a>(fx_tmp: &'a str, extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut v = vec![("XDG_CACHE_HOME", fx_tmp)];
+    v.extend_from_slice(extra);
+    v
+}
+
+fn xdg_dir() -> (TempDir, String) {
+    let t = TempDir::new().unwrap();
+    let s = t.path().display().to_string();
+    (t, s)
+}
+
+#[tokio::test]
+async fn a_godot_build_packs_the_export_into_an_appimage_and_stores_it() {
+    let (_xdg, cache) = xdg_dir();
+    let fx = godot_fx(&godot_env(&cache, &[]));
+    let mut events = fx.svc.subscribe();
+    let s = fx.build("1.0.0").await;
+    assert_eq!(
+        s.state,
+        JobState::Succeeded,
+        "{:?} {:?}",
+        s.error_message,
+        fx.log()
+    );
+
+    let rows = fx.releases();
+    assert_eq!(rows.len(), 1);
+    let r = &rows[0];
+    assert_eq!(r.smoke, Smoke::Passed, "{:?}", r.smoke_detail);
+    assert_eq!(
+        (r.product_name.as_str(), r.main_binary_name.as_str()),
+        ("Space Game", "game")
+    );
+    let l = fx.layout();
+    let stored = fs::read(l.release_appimage("1.0.0")).unwrap();
+    let runtime = fs::read(fx.env("FAKE_APPIMAGE")).unwrap();
+    assert!(stored.starts_with(&runtime) && stored.ends_with(b"hsqs"));
+    assert_eq!(fs::read_to_string(l.release_icon("1.0.0")).unwrap(), "png");
+
+    let dir = fx.dir();
+    let appdir = dir.join("build/linux/AppDir");
+    assert_eq!(
+        fs::read_link(appdir.join("AppRun")).unwrap(),
+        PathBuf::from("usr/bin/game")
+    );
+    assert!(
+        fs::read_to_string(appdir.join("game.desktop"))
+            .unwrap()
+            .contains("Name=Space Game")
+    );
+    assert!(dir.join("build/.gdignore").exists());
+    assert!(!dir.join("build/linux/app.squashfs").exists());
+
+    let calls = fx.calls();
+    let d = dir.display();
+    assert_eq!(calls[0], format!("godot --headless --path {d} --import"));
+    assert_eq!(
+        calls[1],
+        format!(
+            "godot --headless --path {d} --export-release Linux {d}/build/linux/AppDir/usr/bin/game"
+        )
+    );
+    assert!(
+        calls[2].starts_with(&format!("mksquashfs {d}/build/linux/AppDir ")),
+        "{calls:?}"
+    );
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(
+        phases(&mut events),
+        [
+            BuildPhase::Preflight,
+            BuildPhase::Installing,
+            BuildPhase::Compiling,
+            BuildPhase::Packaging,
+            BuildPhase::Storing,
+            BuildPhase::Testing,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_godot_build_suggests_the_next_version_from_project_godot() {
+    let (_xdg, cache) = xdg_dir();
+    let fx = godot_fx(&godot_env(&cache, &[]));
+    assert_eq!(fx.svc.next_version(&fx.project).unwrap(), "0.3.0");
+}
+
+#[tokio::test]
+async fn godot_build_failures() {
+    for (godot, squash, kind, message) in [
+        ("notemplates", "", "noArtifact", godot::NO_TEMPLATES),
+        (
+            "none",
+            "",
+            "noArtifact",
+            "Godot's \"Linux\" export failed (see the log).",
+        ),
+        (
+            "fail",
+            "",
+            "buildFailed",
+            "SCRIPT ERROR: Invalid call. Nonexistent function 'foo'.",
+        ),
+        (
+            "badimport",
+            "",
+            "installFailed",
+            "SCRIPT ERROR: Parse Error: bad",
+        ),
+        (
+            "ok",
+            "fail",
+            "noArtifact",
+            "mksquashfs could not pack the AppImage (see the log)",
+        ),
+    ] {
+        let (_xdg, cache) = xdg_dir();
+        let fx = godot_fx(&godot_env(
+            &cache,
+            &[("FAKE_GODOT", godot), ("FAKE_SQUASH", squash)],
+        ));
+        let s = failed_with(&fx, kind).await;
+        assert_eq!(
+            s.error_message.as_deref(),
+            Some(message),
+            "{godot}/{squash}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_godot_build_without_its_tools_fails_preflight() {
+    for (tool, hint) in [
+        (
+            "godot",
+            "Build needs Godot 4 (optional, Godot games): sudo pacman -S godot",
+        ),
+        (
+            "godot-templates",
+            "Build needs Godot export templates: Editor > Manage Export Templates",
+        ),
+        (
+            "mksquashfs",
+            "Build needs squashfs-tools: sudo pacman -S squashfs-tools",
+        ),
+    ] {
+        let (_xdg, cache) = xdg_dir();
+        let fx = godot_fx(&godot_env(&cache, &[]));
+        // Tauri's tools are not needed for a Godot game.
+        let mut r = godot_report(&[tool]);
+        for t in &mut r.tools {
+            if t.id == "pnpm" || t.id == "cargo" {
+                t.state = ToolState::Missing { hint: "x".into() };
+            }
+        }
+        *fx.tc.report.lock().unwrap() = r;
+        let s = failed_with(&fx, "preflight").await;
+        assert_eq!(s.error_message.as_deref(), Some(hint));
+        assert!(fx.calls().is_empty());
+    }
+}

@@ -81,6 +81,7 @@ export const FILE_PURPOSE: Record<ExportFileKind, string> = {
   deb: "Ubuntu, Debian, Mint",
   rpm: "Fedora, openSUSE",
   nsis: 'Installer. Unsigned: Windows shows "More info → Run anyway".',
+  windowsExe: 'Portable program, no install. Unsigned: Windows shows "More info → Run anyway".',
 };
 export const TARGET_CAPTION: Record<ExportTarget, string> = {
   linux: "Not started by Studio.",

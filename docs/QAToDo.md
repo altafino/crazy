@@ -191,6 +191,19 @@ Use the packaged Studio and a throwaway project. Have a small PNG, a PDF, a `.tx
 | 14.1 | In a game project, click ArtCraft in the composer, switch on "Use ArtCraft apps in this project", leave PhotoCraft, VectorCraft and SoundCraft ticked. Turn Auto-approve on and ask "a 32x32 coin sprite and a jump sound" | A coin PNG and a sound file appear in `assets/`; the timeline shows readable PhotoCraft and SoundCraft steps with the file paths; no approval cards for PhotoCraft or SoundCraft; nothing is written outside `assets/` | Not tested by hand |
 | 14.2 | Before a Studio release, with the ArtCraft apps installed: `cd src-tauri && STUDIO_CRAFTS_E2E=1 env -u CI cargo test real_crafts_test -- --nocapture` | Passes: every installed wired app starts and lists tools, PhotoCraft exports a PNG under the temp project's `assets/`, and nothing is written outside `assets/`. Without the variable the test is a no-op | Pass (2026-11-07): 6 apps (PhotoCraft 26 tools, VectorCraft 33, SoundCraft 17, DeckCraft 25, CADCraft 12, GridCraft 22); `coin.png` written |
 
+## 15. Games: three.js and Godot
+
+| # | Step | Expected | Result |
+|---|------|----------|--------|
+| 15.1 | New Project › three.js game "Orbit Test", no database. Open Preview | The app opens at 1280 x 720 with a lit ground and a capsule; arrow keys / WASD move it; the HUD counts. `package.json` lists `three`; `src/game/Game.ts` exists | Not tested by hand |
+| 15.2 | In 15.1, Build & install 1.0.0, then Activate and Roll back from Releases | Works as for an app; the GNOME entry starts the game | Not tested by hand |
+| 15.3 | In 15.1 switch on ArtCraft and ask Claude for "a GLB spaceship and load it as the player" | SolidCraft is ticked by default; a `.glb` lands in `assets/`; the code imports it as `@assets/….glb?url` and the preview shows it | Not tested by hand |
+| 15.4 | Without Godot installed: New Project › Godot game | The wizard warns that Godot isn't installed; the database box is hidden; creating still works; the Doctor shows Godot, export templates and squashfs-tools as "Not installed" under Optional tools | Not tested by hand |
+| 15.5 | Install Godot 4.3+ and its templates (Linux and Windows). New Project › Godot game "Space Test", Preview | The Installing step imports, then the game window opens; a script error you add shows as the preview's error line | Not tested by hand |
+| 15.6 | In 15.5, Build & install 1.0.0; open it from GNOME; `xprop WM_CLASS` on its window | Release stored, test launch Passed (or Unverified without a display), screenshots on the card; the game starts from the menu; WM_CLASS matches the entry's StartupWMClass (dock grouping). Roll back and Uninstall work | Not tested by hand |
+| 15.7 | In 15.6, Export… with both systems ticked | No Docker or license text in the dialog; the Linux AppImage and `space-test-1.0.0-windows-x86_64.exe` appear with checksums; the `.exe` runs under Wine or on Windows | Not tested by hand |
+| 15.8 | Before a release, with Godot and its templates installed: `cd src-tauri && STUDIO_GODOT_E2E=1 env -u CI cargo test real_godot -- --nocapture` | Passes: create, build, install, uninstall and both exports. Without the variable the test is a no-op | Not run (Godot not installed on the dev machine) |
+
 ## Known gaps (not failures)
 
 - For a repository that existed before (not created in this session), the GitHub tab caption doesn't show private or public: the backend's remote info has no visibility field.

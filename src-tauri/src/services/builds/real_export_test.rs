@@ -122,6 +122,7 @@ async fn real_export_test() {
             parent_dir: parent.canonicalize().unwrap().display().to_string(),
             identifier: None,
             init_git: true,
+            kind: Default::default(),
             database: false,
             create_github: None,
             icon: None,

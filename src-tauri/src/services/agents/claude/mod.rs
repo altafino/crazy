@@ -17,6 +17,7 @@ use tokio::{
 };
 
 use super::database_rules::database_rules;
+use super::game_rules::game_rules;
 use super::{
     AgentAdapter, AgentEvent, AutoApprove, Capabilities, Command, Decision, EventSink, Outcome,
     RunHandle, RunOutcome, RunRequest, StartError,
@@ -163,11 +164,14 @@ pub(crate) fn build_argv(
     .into();
     let mut flag = |name: &str, value: &str| a.extend([name.to_owned(), value.to_owned()]);
     // One flag: profile instructions, then the database rules for projects that have a database,
-    // then the ArtCraft rules for runs with Craft servers.
-    let has_db = matches!(ProjectMeta::read(&req.project_dir), Ok(Some(m)) if m.database.is_some());
+    // then the game rules for games, then the ArtCraft rules for runs with Craft servers.
+    let meta = ProjectMeta::read(&req.project_dir).ok().flatten();
+    let has_db = meta.as_ref().is_some_and(|m| m.database.is_some());
+    let kind = meta.as_ref().map(ProjectMeta::kind).unwrap_or_default();
     let mut text = profile.instructions.clone();
     for rules in [
         has_db.then(database_rules),
+        game_rules(kind),
         crafts::agent_rules(&req.mcp_servers),
     ]
     .into_iter()

@@ -168,3 +168,29 @@ describe("DoctorView ArtCraft apps (design D25)", () => {
     expect(w.findAll("table")[2]!.text()).toContain("Checking…");
   });
 });
+
+describe("DoctorView Godot tools", () => {
+  it("lists the Godot rows under Optional tools, missing as a plain note", async () => {
+    commands.runDoctor!.mockImplementation(() =>
+      ok({
+        ...report,
+        tools: [
+          ...report.tools,
+          { id: "godot", name: "Godot 4 (optional, Godot games)", state: "installed", version: "4.3.stable.arch_linux", path: "/usr/bin/godot", source: "shellPath" },
+          { id: "godot-templates", name: "Godot export templates (optional, Godot games)", state: "missing", hint: "Editor > Manage Export Templates" },
+        ],
+      }),
+    );
+    setActivePinia(createPinia());
+    const w = mount(DoctorView);
+    await flushPromises();
+    const [main, optional] = w.findAll("table");
+    expect(main!.text()).not.toContain("Godot");
+    const rows = optional!.findAll("tbody tr");
+    expect(rows[0]!.text()).toContain("4.3.stable.arch_linux");
+    expect(rows[1]!.find(".badge").text()).toBe("Not installed");
+    expect(rows[1]!.find(".badge").classes()).not.toContain("danger");
+    expect(rows[1]!.text()).toContain("Manage Export Templates");
+    expect(rows[2]!.find("th").text()).toBe("Docker");
+  });
+});

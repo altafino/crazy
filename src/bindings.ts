@@ -1049,7 +1049,9 @@ export type ExportFile = {
 
 export type ExportFileKind = "appImage" | "deb" | "rpm" | 
 /**  The Windows NSIS installer (`*-setup.exe`). */
-"nsis";
+"nsis" | 
+/**  A portable Windows program (any other `.exe`; Godot games). */
+"windowsExe";
 
 /**  What a `BuildStatus` carries when its job is an export (design 4, 6, 7). */
 export type ExportJob = ExportJob_Serialize | ExportJob_Deserialize;
@@ -1429,6 +1431,8 @@ export type NewProjectRequest_Deserialize = {
 	parentDir: string,
 	identifier?: string | null,
 	initGit: boolean,
+	/**  App, three.js game or Godot game; older callers mean an app. */
+	kind?: ProjectKind,
 	/**  Store data in a SQLite database: the template keeps its database code (D9). */
 	database?: boolean,
 	/**  A picture (PNG, JPEG, WebP or SVG) to make the app icon from; None keeps the template's. */
@@ -1446,6 +1450,8 @@ export type NewProjectRequest_Serialize = {
 	parentDir: string,
 	identifier: string | null,
 	initGit: boolean,
+	/**  App, three.js game or Godot game; older callers mean an app. */
+	kind: ProjectKind,
 	/**  Store data in a SQLite database: the template keeps its database code (D9). */
 	database: boolean,
 	/**  A picture (PNG, JPEG, WebP or SVG) to make the app icon from; None keeps the template's. */
@@ -1640,6 +1646,12 @@ export type ProfileUsage = {
 	all: UsageTotals,
 };
 
+/**
+ *  What a project is for, chosen in the New Project dialog. A three.js game is a Tauri + Vue app
+ *  with the `game` entry; a Godot game has its own template.
+ */
+export type ProjectKind = "app" | "threeGame" | "godotGame";
+
 /**  A project's shots: what its card shows and what Installed Apps shows. */
 export type ProjectShots = {
 	/**  The newest set: the last preview's or the newest release's. */
@@ -1660,6 +1672,7 @@ export type ProjectSummary = {
 	archived: boolean,
 	/**  Preview/build/package/install available (false for `existing` imports). */
 	supportsOperations: boolean,
+	kind: ProjectKind,
 	state: ProjectState,
 };
 
@@ -2231,7 +2244,9 @@ export type TableInfo_Serialize = {
 	manyRows: boolean,
 };
 
-export type TemplateId = "tauri-vue" | "existing";
+export type TemplateId = "tauri-vue" | 
+/**  A Godot 4 game: preview runs `godot`, releases are Godot's Linux export in an AppImage. */
+"godot" | "existing";
 
 export type ToolSource = "override" | "shellPath" | "guiPath" | 
 /**  Not found through PATH (file checks such as libfuse2). */

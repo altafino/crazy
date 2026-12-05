@@ -352,7 +352,7 @@ const highest = computed(() => highestVersion(releases.value));
     <BuildDialog v-if="dialog" :project-id="id" :highest="highest" @close="dialog = false" />
     <ExportDialog
       v-if="exporting" :project-id="id" :release-id="exporting.id" :app-name="name" :version="exporting.version" :existing="existingTargets(exporting)"
-      @close="exporting = null"
+      :godot="project.kind === 'godotGame'" @close="exporting = null"
     />
     <ConfirmDialog v-if="deleting" :title="`Delete ${name} ${deleting.version}?`" confirm-label="Delete" @confirm="confirmDelete" @cancel="deleting = null">
       <p>This removes the stored AppImage<template v-if="deleting.sizeBytes != null"> ({{ formatSize(deleting.sizeBytes) }})</template>.</p>

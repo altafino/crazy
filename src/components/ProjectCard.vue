@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ProjectSummary } from "../bindings";
 import { computed, onMounted } from "vue";
-import { TEMPLATE_LABELS } from "../lib/call";
+import { projectLabel } from "../lib/call";
 import AppIcon from "./AppIcon.vue";
 import ProjectMenu from "./ProjectMenu.vue";
 import Screenshots from "./Screenshots.vue";
@@ -45,7 +45,7 @@ function onCardClick(e: MouseEvent, p: ProjectSummary) {
     </header>
     <Screenshots v-if="shots.length" class="card-shots" :shots="shots" :name="project.name" />
     <p class="muted slug">{{ project.slug }}</p>
-    <p class="muted">{{ TEMPLATE_LABELS[project.templateId] }}</p>
+    <p class="muted">{{ projectLabel(project) }}</p>
     <p class="mono path" :title="project.workspacePath">{{ project.workspacePath }}</p>
     <p v-if="project.state.kind === 'metadataMismatch'" class="note warn">{{ project.state.detail }}</p>
     <p v-if="!project.supportsOperations" class="muted note">

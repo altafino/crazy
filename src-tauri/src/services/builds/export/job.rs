@@ -14,6 +14,7 @@ use super::{
     DockerState, ExportCacheSize, ExportFailure, ExportFile, ExportFileKind, ExportJob,
     ExportReadiness, ExportResult, ExportTarget, ExportTargetView, ReleaseExports,
 };
+use crate::domain::TemplateId;
 use crate::persistence::{Db, JobRow, JobState, JobUpdate, ProjectRow, ReleaseRow};
 use crate::platform::paths::AppLayout;
 use crate::services::builds::adapter::{
@@ -24,6 +25,7 @@ use crate::services::builds::{
     BuildError, BuildHandle, BuildPhase, BuildService, BuildStatus, Inner, LOG_DIR, Run,
     STOP_GRACE, iso_now, iso_of, lock, version,
 };
+use crate::services::diagnostics::tools::GODOT;
 use crate::services::jobs::JobKind;
 use crate::services::jobs::output::{self, LogSink};
 use crate::services::jobs::proc::{LineSink, ProcEnd, ProcSpec, run_proc};
@@ -54,13 +56,14 @@ fn exports_dir(release_dir: &Path) -> PathBuf {
     release_dir.join("exports")
 }
 
-fn kind_of(name: &str) -> Option<ExportFileKind> {
+pub(super) fn kind_of(name: &str) -> Option<ExportFileKind> {
     let ext = Path::new(name).extension()?.to_str()?;
     match ext {
         "AppImage" => Some(ExportFileKind::AppImage),
         "deb" => Some(ExportFileKind::Deb),
         "rpm" => Some(ExportFileKind::Rpm),
-        "exe" => Some(ExportFileKind::Nsis),
+        "exe" if name.ends_with("-setup.exe") => Some(ExportFileKind::Nsis),
+        "exe" => Some(ExportFileKind::WindowsExe),
         _ => None,
     }
 }
@@ -68,7 +71,7 @@ fn kind_of(name: &str) -> Option<ExportFileKind> {
 /// Copies the built files into `exports/.tmp-<job>/<target>/`, writes `SHA256SUMS`, and
 /// renames that folder over `exports/<target>/`, but only while the release still has files
 /// (D9); the old files stay if anything fails (design 15). Blocking.
-fn place_export(
+pub(super) fn place_export(
     db: &Db,
     release: &ReleaseRow,
     release_dir: &Path,
@@ -245,14 +248,14 @@ fn latest_failure(
 // ------------------------------------------------------------------ service
 
 /// What `drive_export` needs to know about the request.
-struct ExportReq {
-    project: ProjectRow,
-    release: ReleaseRow,
-    targets: Vec<ExportTarget>,
+pub(super) struct ExportReq {
+    pub project: ProjectRow,
+    pub release: ReleaseRow,
+    pub targets: Vec<ExportTarget>,
 }
 
 /// How the pipeline stopped before it finished every target.
-enum Stop {
+pub(super) enum Stop {
     Cancelled,
     /// A failure that applies to every target not yet done.
     Failed(String),
@@ -427,18 +430,33 @@ impl BuildService {
         if release.snapshot_ref.is_none() {
             return Err(BuildError::NoSnapshot);
         }
-        let accepted = settings::export_license_accepted_at(&d.db).is_some();
+        let setting = |e: settings::SettingsError| BuildError::Export(e.to_string());
+        // Godot exports run on the host with Godot's templates: no Docker, no license.
+        let godot = project.template_id == TemplateId::Godot;
+        let accepted = godot || settings::export_license_accepted_at(&d.db).is_some();
         let windows = targets.contains(&ExportTarget::Windows);
         if windows && !accepted && !accept_license {
             return Err(BuildError::Export(LICENSE_NEEDED.into()));
         }
-        let probe = docker::probe(d.toolchain.as_ref(), self.docker_timeouts().0).await;
-        if probe.state != DockerState::Ready {
-            return Err(BuildError::Export(
-                docker::not_ready_message(probe.state).into(),
-            ));
-        }
-        let setting = |e: settings::SettingsError| BuildError::Export(e.to_string());
+        let image_present = if godot {
+            let mut needed = vec![GODOT, "godot-templates"];
+            if targets.contains(&ExportTarget::Linux) {
+                needed.push("mksquashfs");
+            }
+            inner
+                .require(&needed)
+                .await
+                .map_err(|m| BuildError::Export(m.replacen("Build needs", "Export needs", 1)))?;
+            true
+        } else {
+            let probe = docker::probe(d.toolchain.as_ref(), self.docker_timeouts().0).await;
+            if probe.state != DockerState::Ready {
+                return Err(BuildError::Export(
+                    docker::not_ready_message(probe.state).into(),
+                ));
+            }
+            probe.image_present
+        };
         if windows && !accepted {
             settings::set_export_license_accepted_at(&d.db, Some(&iso_now())).map_err(setting)?;
         }
@@ -462,7 +480,7 @@ impl BuildService {
                 .collect();
         let limits = settings::load_preview_limits(&d.db);
         output::prune_logs(&d.paths.data_dir, LOG_DIR, &ids, limits.keep_logs as usize);
-        Ok((release, d.db.get_job(job_id)?, limits, probe.image_present))
+        Ok((release, d.db.get_job(job_id)?, limits, image_present))
     }
 
     /// The exports of the project's kept releases: files with SHA-256 from `SHA256SUMS`, and
@@ -735,8 +753,11 @@ impl Inner {
     ) -> Result<(), Stop> {
         let d = &self.deps;
         let fail = |m: &str| Stop::Failed(m.to_owned());
-        let Some(docker) = d.toolchain.resolve_binary("docker") else {
-            return Err(fail(docker::not_ready_message(DockerState::Missing)));
+        let godot = req.project.template_id == TemplateId::Godot;
+        let docker = match d.toolchain.resolve_binary("docker") {
+            Some(docker) => docker,
+            None if godot => PathBuf::new(),
+            None => return Err(fail(docker::not_ready_message(DockerState::Missing))),
         };
         let env = d.toolchain.spawn_env();
         let (uid, gid) = docker::host_ids();
@@ -765,6 +786,11 @@ impl Inner {
         }
         if *cancel.borrow() {
             return Err(Stop::Cancelled);
+        }
+        if godot {
+            return self
+                .godot_export_pipeline(run, req, &src, cancel, results)
+                .await;
         }
         if project::read_tauri_config(&src).is_none() {
             return Err(fail(

@@ -13,6 +13,9 @@ const META_FILE: &str = "project.json";
 pub(crate) enum TemplateId {
     #[serde(rename = "tauri-vue")]
     TauriVue,
+    /// A Godot 4 game: preview runs `godot`, releases are Godot's Linux export in an AppImage.
+    #[serde(rename = "godot")]
+    Godot,
     #[serde(rename = "existing")]
     Existing,
 }
@@ -21,6 +24,7 @@ impl TemplateId {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::TauriVue => "tauri-vue",
+            Self::Godot => "godot",
             Self::Existing => "existing",
         }
     }
@@ -28,6 +32,7 @@ impl TemplateId {
     pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "tauri-vue" => Some(Self::TauriVue),
+            "godot" => Some(Self::Godot),
             "existing" => Some(Self::Existing),
             _ => None,
         }
@@ -35,9 +40,37 @@ impl TemplateId {
 
     /// Preview, build, package and install; `existing` projects get none of them.
     pub(crate) fn supports_operations(self) -> bool {
-        self == Self::TauriVue
+        matches!(self, Self::TauriVue | Self::Godot)
     }
 }
+
+/// What a project is for, chosen in the New Project dialog. A three.js game is a Tauri + Vue app
+/// with the `game` entry; a Godot game has its own template.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ProjectKind {
+    #[default]
+    App,
+    ThreeGame,
+    GodotGame,
+}
+
+impl ProjectKind {
+    pub(crate) fn is_game(self) -> bool {
+        self != Self::App
+    }
+
+    /// The kind a project has when its project.json can't tell (read failed, or an import).
+    pub(crate) fn of_template(template: TemplateId) -> Self {
+        match template {
+            TemplateId::Godot => Self::GodotGame,
+            _ => Self::App,
+        }
+    }
+}
+
+/// `game.engine` for a three.js game.
+pub(crate) const THREE_ENGINE: &str = "three";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MetaError {
@@ -63,6 +96,13 @@ pub(crate) struct CraftsEntry {
     pub apps: Vec<String>,
 }
 
+/// The `game` entry of project.json: a Tauri + Vue project made as a game with this engine
+/// (`three`). Godot games say so in `template_id` instead. Older Studios ignore it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub(crate) struct GameEntry {
+    pub engine: String,
+}
+
 /// Contents of `<workspace>/.ai-app-studio/project.json`. Snake_case on disk (PRD Section 11 step 5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub(crate) struct ProjectMeta {
@@ -76,6 +116,8 @@ pub(crate) struct ProjectMeta {
     pub database: Option<DatabaseEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crafts: Option<CraftsEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<GameEntry>,
 }
 
 impl ProjectMeta {
@@ -89,6 +131,15 @@ impl ProjectMeta {
             app_id: app_id.into(),
             database: None,
             crafts: None,
+            game: None,
+        }
+    }
+
+    pub(crate) fn kind(&self) -> ProjectKind {
+        match (self.template_id, &self.game) {
+            (TemplateId::Godot, _) => ProjectKind::GodotGame,
+            (TemplateId::TauriVue, Some(g)) if g.engine == THREE_ENGINE => ProjectKind::ThreeGame,
+            _ => ProjectKind::App,
         }
     }
 
@@ -153,6 +204,7 @@ pub(crate) struct ProjectSummary {
     pub archived: bool,
     /// Preview/build/package/install available (false for `existing` imports).
     pub supports_operations: bool,
+    pub kind: ProjectKind,
     pub state: ProjectState,
 }
 
@@ -164,6 +216,9 @@ pub(crate) struct NewProjectRequest {
     pub parent_dir: String,
     pub identifier: Option<String>,
     pub init_git: bool,
+    /// App, three.js game or Godot game; older callers mean an app.
+    #[serde(default)]
+    pub kind: ProjectKind,
     /// Store data in a SQLite database: the template keeps its database code (D9).
     #[serde(default)]
     pub database: bool,
@@ -259,6 +314,73 @@ mod tests {
     }
 
     #[test]
+    fn kind_comes_from_template_and_game_entry() {
+        let mut m = meta();
+        assert_eq!(m.kind(), ProjectKind::App);
+        m.game = Some(GameEntry {
+            engine: THREE_ENGINE.into(),
+        });
+        assert_eq!(m.kind(), ProjectKind::ThreeGame);
+        m.game = Some(GameEntry {
+            engine: "babylon".into(),
+        });
+        assert_eq!(m.kind(), ProjectKind::App, "an unknown engine is an app");
+        let g = ProjectMeta::new("G", "g", TemplateId::Godot, "com.x.g");
+        assert_eq!(g.kind(), ProjectKind::GodotGame);
+        assert_eq!(
+            ProjectKind::of_template(TemplateId::Godot),
+            ProjectKind::GodotGame
+        );
+        assert_eq!(
+            ProjectKind::of_template(TemplateId::TauriVue),
+            ProjectKind::App
+        );
+    }
+
+    #[test]
+    fn godot_template_and_game_entry_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = ProjectMeta::new("G", "g", TemplateId::Godot, "com.x.g");
+        m.write(dir.path()).unwrap();
+        let raw = std::fs::read_to_string(ProjectMeta::path(dir.path())).unwrap();
+        assert!(raw.contains(r#""template_id": "godot""#), "{raw}");
+        assert!(!raw.contains("\"game\""), "no game key unless set");
+        assert_eq!(ProjectMeta::read(dir.path()).unwrap(), Some(m.clone()));
+        m.template_id = TemplateId::TauriVue;
+        m.game = Some(GameEntry {
+            engine: "three".into(),
+        });
+        m.write(dir.path()).unwrap();
+        assert_eq!(ProjectMeta::read(dir.path()).unwrap(), Some(m));
+        assert_eq!(TemplateId::parse("godot"), Some(TemplateId::Godot));
+        assert!(TemplateId::Godot.supports_operations());
+    }
+
+    #[test]
+    fn old_project_json_without_game_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ai-app-studio")).unwrap();
+        std::fs::write(
+            ProjectMeta::path(dir.path()),
+            r#"{"schema":1,"id":"i","name":"n","slug":"s","template_id":"tauri-vue","app_id":"a"}"#,
+        )
+        .unwrap();
+        let m = ProjectMeta::read(dir.path()).unwrap().unwrap();
+        assert_eq!(m.game, None);
+        assert_eq!(m.kind(), ProjectKind::App);
+    }
+
+    #[test]
+    fn new_project_request_kind_defaults_to_app() {
+        let r: NewProjectRequest = serde_json::from_value(serde_json::json!({
+            "name": "x", "slug": null, "parentDir": "/p", "identifier": null,
+            "initGit": true, "createGithub": null
+        }))
+        .unwrap();
+        assert_eq!(r.kind, ProjectKind::App);
+    }
+
+    #[test]
     fn absent_is_none() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(ProjectMeta::read(dir.path()).unwrap(), None);
@@ -301,6 +423,7 @@ mod tests {
                 workspace_path: "/p".into(),
                 archived: false,
                 supports_operations: false,
+                kind: ProjectKind::App,
                 state: ProjectState::MetadataMismatch { detail: "d".into() },
             },
             new_path: "/q".into(),

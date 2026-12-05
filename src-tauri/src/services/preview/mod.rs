@@ -1,4 +1,5 @@
-//! The preview runner (PRD M3 step 6): `tauri dev` for a Tauri + Vue project, as a job.
+//! The preview runner (PRD M3 step 6): `tauri dev` for a Tauri + Vue project, `godot --path`
+//! for a Godot game, as a job.
 //!
 //! One preview per project, in the supervisor's slot table. Lifecycle lives in `jobs.state`
 //! (running; Stop is `cancelled`; the app window closing with exit 0 is `succeeded`; any
@@ -16,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::{broadcast, watch};
 
+use crate::domain::TemplateId;
 use crate::persistence::{Db, DbError, JobState, JobUpdate, ProjectRow};
+use crate::services::diagnostics::tools::GODOT;
 use crate::services::diagnostics::{DoctorReport, ToolState};
 use crate::services::jobs::output::{self, LogSink, Tail};
 use crate::services::jobs::proc::{LineSink, ProcEnd, ProcSpec, run_proc};
@@ -27,7 +30,7 @@ use crate::services::{settings, shots};
 pub(crate) mod phase;
 
 pub(crate) use phase::PreviewPhase;
-use phase::{PhaseParser, clean_line};
+use phase::{Dialect, PhaseParser, clean_line};
 
 #[cfg(test)]
 mod tests;
@@ -123,6 +126,7 @@ impl LiveJob for PreviewHandle {
 struct Run {
     job_id: String,
     project_id: String,
+    template: TemplateId,
     status: Mutex<PreviewStatus>,
     parser: Mutex<PhaseParser>,
     sink: Mutex<LogSink>,
@@ -250,6 +254,7 @@ impl PreviewService {
         let run = Arc::new(Run {
             job_id: job_id.clone(),
             project_id: project.id.clone(),
+            template: project.template_id,
             status: Mutex::new(status.clone()),
             parser: Mutex::new(PhaseParser::new(PreviewPhase::Starting)),
             sink: Mutex::new(LogSink::new(&log, &limits)),
@@ -504,6 +509,9 @@ impl Inner {
     }
 
     async fn execute(&self, run: &Run, dir: &Path, cancel: &mut watch::Receiver<bool>) -> Outcome {
+        if run.template == TemplateId::Godot {
+            return self.execute_godot(run, dir, cancel).await;
+        }
         let manager = project::detect_package_manager(dir);
         if let Err(message) = self.preflight(manager).await {
             return Outcome::failed("preflight", message);
@@ -565,18 +573,8 @@ impl Inner {
                 program: program.clone(),
                 args,
             };
-            // Shots of the app window while it runs; dropped (stopped) with the process.
             let mut env = self.toolchain.spawn_env();
-            let shooting = shots::prepare_env(&mut env, &run.job_id).then(|| {
-                AbortOnDrop(tokio::spawn(shots::take(
-                    env.clone(),
-                    run.job_id.clone(),
-                    shots::preview_dir(&self.data_dir, &run.project_id),
-                    run.project_id.clone(),
-                    None,
-                    &shots::PREVIEW_MOMENTS,
-                )))
-            });
+            let shooting = self.start_shots(run, &mut env);
             let ended = self.run_proc(run, dir, cmd, env, true, cancel).await;
             drop(shooting);
             let st = match ended {
@@ -628,6 +626,101 @@ impl Inner {
         }
     }
 
+    /// A Godot game: import its assets, then run the main scene. Godot prints script errors and
+    /// keeps going, so only its exit says the preview ended.
+    async fn execute_godot(
+        &self,
+        run: &Run,
+        dir: &Path,
+        cancel: &mut watch::Receiver<bool>,
+    ) -> Outcome {
+        if let Err(message) = self.require(&[GODOT]).await {
+            return Outcome::failed("preflight", message);
+        }
+        if *cancel.borrow() {
+            return Outcome::Cancelled;
+        }
+        let program = self
+            .toolchain
+            .resolve_binary(GODOT)
+            .unwrap_or_else(|| GODOT.into());
+        let path = dir.display().to_string();
+
+        // Imports new or changed assets (and writes `.godot/`) before the game needs them.
+        self.set_phase(run, PreviewPhase::Installing);
+        let cmd = Command {
+            program: program.clone(),
+            args: ["--headless", "--path", &path, "--import"]
+                .map(String::from)
+                .into(),
+        };
+        match self
+            .run_proc(run, dir, cmd, self.toolchain.spawn_env(), false, cancel)
+            .await
+        {
+            ProcEnd::Cancelled => return Outcome::Cancelled,
+            ProcEnd::Exited(st) if st.success() => {}
+            ProcEnd::Exited(_) | ProcEnd::SpawnFailed(_) => {
+                return Outcome::failed(
+                    "installFailed",
+                    "Godot couldn't import the project (see the log). It needs Godot 4.3 or newer.",
+                );
+            }
+        }
+
+        *lock(&run.parser) = PhaseParser::with_dialect(PreviewPhase::Compiling, Dialect::Godot);
+        self.publish_phase(run, PreviewPhase::Compiling);
+        let mut env = self.toolchain.spawn_env();
+        let shooting = self.start_shots(run, &mut env);
+        let mut args: Vec<String> = ["--path", &path].map(String::from).into();
+        if shooting.is_some() {
+            // Shots read X11 windows (shots.rs); Godot may prefer Wayland when it can.
+            args.extend(["--display-driver".to_owned(), "x11".to_owned()]);
+        }
+        let cmd = Command { program, args };
+        let ended = self.run_proc(run, dir, cmd, env, true, cancel).await;
+        drop(shooting);
+        let (first_error, crash) = {
+            let p = lock(&run.parser);
+            (
+                p.first_error().map(str::to_owned),
+                p.crash().map(str::to_owned),
+            )
+        };
+        match ended {
+            ProcEnd::Cancelled => Outcome::Cancelled,
+            ProcEnd::SpawnFailed(e) => {
+                Outcome::failed("spawnFailed", format!("Could not start Godot: {e}"))
+            }
+            ProcEnd::Exited(st) if st.success() => match crash {
+                Some(message) => Outcome::failed("crashed", message),
+                None => Outcome::Success,
+            },
+            ProcEnd::Exited(st) => Outcome::Failed {
+                kind: "exited",
+                message: crash.or(first_error).unwrap_or_else(|| match st.code() {
+                    Some(c) => format!("The game stopped with exit code {c}."),
+                    None => "The game was stopped by a signal.".into(),
+                }),
+                code: st.code(),
+            },
+        }
+    }
+
+    /// Shots of the app window while it runs; stopped when the returned guard is dropped.
+    fn start_shots(&self, run: &Run, env: &mut Vec<(String, String)>) -> Option<AbortOnDrop> {
+        shots::prepare_env(env, &run.job_id).then(|| {
+            AbortOnDrop(tokio::spawn(shots::take(
+                env.clone(),
+                run.job_id.clone(),
+                shots::preview_dir(&self.data_dir, &run.project_id),
+                run.project_id.clone(),
+                None,
+                &shots::PREVIEW_MOMENTS,
+            )))
+        })
+    }
+
     /// M3-D27: every tool the preview needs is installed, judged by a doctor report that is
     /// at most 10 minutes old. The messages are the doctor's own hints.
     async fn preflight(&self, manager: PackageManager) -> Result<(), String> {
@@ -639,15 +732,20 @@ impl Inner {
                 manager.name()
             ));
         }
-        let mut report = self.toolchain.doctor_report(false).await;
-        if now_secs().saturating_sub(report.checked_at) > REPORT_MAX_AGE_SECS {
-            report = self.toolchain.doctor_report(true).await;
-        }
         let mut needed = vec!["node", "cargo", "rustc", "webkit2gtk"];
         if manager == PackageManager::Pnpm {
             needed.push("pnpm");
         }
-        for id in needed {
+        self.require(&needed).await
+    }
+
+    /// Each tool in `needed` is installed according to a recent doctor report.
+    async fn require(&self, needed: &[&str]) -> Result<(), String> {
+        let mut report = self.toolchain.doctor_report(false).await;
+        if now_secs().saturating_sub(report.checked_at) > REPORT_MAX_AGE_SECS {
+            report = self.toolchain.doctor_report(true).await;
+        }
+        for &id in needed {
             let Some(tool) = report.tools.iter().find(|t| t.id == id) else {
                 return Err(format!("Preview needs {id}"));
             };

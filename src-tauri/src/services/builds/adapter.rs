@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
 use super::BuildPhase;
+use crate::domain::TemplateId;
 use crate::services::jobs::proc::{LineSink, ProcEnd, ProcSpec, run_proc};
 use crate::services::preview::Toolchain;
 use crate::services::projects::tauri::{self as project, PackageManager};
@@ -84,6 +85,8 @@ pub(crate) trait BuildOutput: Send + Sync {
 }
 
 pub(crate) struct BuildCtx<'a> {
+    /// Which kind of project (picks the adapter in `godot::ByTemplate`).
+    pub template: TemplateId,
     pub project_dir: &'a Path,
     pub version: &'a str,
     pub toolchain: &'a dyn Toolchain,
@@ -324,7 +327,7 @@ pub(crate) fn locate_bundle(
 /// appimagetool downloads the AppImage runtime from GitHub on every build and fails while GitHub
 /// does (504s on 2026-11-08). One copy lives here, shared with `make appimage`: it is handed over
 /// as `LDAI_RUNTIME_FILE` and saved from the first AppImage that builds without one.
-fn runtime_cache(env: &[(String, String)]) -> Option<PathBuf> {
+pub(super) fn runtime_cache(env: &[(String, String)]) -> Option<PathBuf> {
     let get = |k: &str| {
         env.iter()
             .find(|(n, _)| n == k)

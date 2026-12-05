@@ -46,18 +46,30 @@ fn icon_error(msg: impl Into<String>) -> ProjectError {
 /// Writes the whole icon set from `source`. A picture that isn't square is centered on a
 /// transparent square. Everything is encoded before the first write, so a bad picture leaves the
 /// old icons untouched.
+/// A Godot game gets `icon.png` (512 px, `config/icon`) and `icon.ico` (the Windows export's
+/// `application/icon`) in the project root instead.
 pub(crate) fn set_icon(project_dir: &Path, source: &Path) -> Result<(), ProjectError> {
     let square = to_square(load(source)?);
     let sized = |s: u32| imageops::resize(&square, s, s, FilterType::Lanczos3);
 
+    let godot = is_godot(project_dir);
     let mut files = Vec::with_capacity(PNGS.len() + 2);
-    for &(name, s) in PNGS {
-        files.push((name, png(&sized(s))?));
+    if godot {
+        files.push(("icon.png", png(&sized(512))?));
+        files.push(("icon.ico", ico(&sized)?));
+    } else {
+        for &(name, s) in PNGS {
+            files.push((name, png(&sized(s))?));
+        }
+        files.push(("icon.ico", ico(&sized)?));
+        files.push(("icon.icns", icns(&sized)?));
     }
-    files.push(("icon.ico", ico(&sized)?));
-    files.push(("icon.icns", icns(&sized)?));
 
-    let dir = project_dir.join(ICONS_DIR);
+    let dir = if godot {
+        project_dir.to_path_buf()
+    } else {
+        project_dir.join(ICONS_DIR)
+    };
     fs::create_dir_all(&dir)?;
     for (name, data) in files {
         let tmp = dir.join(format!(".{name}.tmp"));
@@ -90,6 +102,10 @@ pub(crate) fn thumbnail_data_url(path: &Path, side: u32) -> Option<String> {
     let img = image::open(path).ok()?;
     let small = imageops::resize(&to_square(img), side, side, FilterType::Lanczos3);
     png(&small).ok().map(|b| data_url(&b))
+}
+
+fn is_godot(project_dir: &Path) -> bool {
+    project_dir.join(super::godot::PROJECT_FILE).is_file()
 }
 
 fn data_url(png: &[u8]) -> String {

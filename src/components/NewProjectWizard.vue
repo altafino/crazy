@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { FieldError, NewProjectRequest_Deserialize, ProjectSummary } from "../bindings";
-import { TEMPLATE_LABELS } from "../lib/call";
+import type { FieldError, NewProjectRequest_Deserialize, ProjectKind, ProjectSummary } from "../bindings";
+import { KIND_LABELS } from "../lib/call";
+import { useDoctorStore } from "../stores/doctor";
 import { pickPath } from "../lib/pick";
 import { useGithubStore } from "../stores/github";
 import { useNavStore } from "../stores/nav";
@@ -20,6 +21,23 @@ const settings = useSettingsStore();
 const gh = useGithubStore();
 const nav = useNavStore();
 const toast = useToastStore();
+const doctor = useDoctorStore();
+
+const KINDS = Object.keys(KIND_LABELS) as ProjectKind[];
+const kind = ref<ProjectKind>("app");
+const isGame = computed(() => kind.value !== "app");
+const isGodot = computed(() => kind.value === "godotGame");
+// Godot runs on the user's own install: say so before they create a project they can't preview.
+const godotMissing = computed(() => {
+  const tool = doctor.report?.tools.find((t) => t.id === "godot");
+  return !!tool && tool.state !== "installed";
+});
+watch(kind, (k) => {
+  if (k === "godotGame") {
+    database.value = false;
+    if (!doctor.report && !doctor.loading) void doctor.run(false);
+  }
+});
 
 const name = ref("");
 const description = ref("");
@@ -92,7 +110,8 @@ function request(): NewProjectRequest_Deserialize {
     parentDir: parentDir.value,
     identifier: identifier.value.trim() || null,
     initGit: initGit.value,
-    database: database.value,
+    kind: kind.value,
+    database: database.value && !isGodot.value,
     icon: iconPath.value,
     createGithub: ghOn.value ? { name: slug.value, private: true, description: null } : null,
   };
@@ -111,7 +130,7 @@ watch(
 let timer: ReturnType<typeof setTimeout> | undefined;
 let seq = 0;
 
-watch([name, slug, parentDir, identifier], () => {
+watch([name, slug, parentDir, identifier, kind, database], () => {
   clearTimeout(timer);
   seq++;
   message.value = "";
@@ -191,8 +210,21 @@ async function submit() {
         <p v-for="e in errFor('name')" id="name-err" :key="e.message" class="field-error">{{ e.message }}</p>
       </div>
 
+      <fieldset class="field kinds">
+        <legend class="label">Kind</legend>
+        <label v-for="k in KINDS" :key="k" class="kind" :class="{ on: kind === k }">
+          <input v-model="kind" type="radio" name="np-kind" :value="k" :aria-describedby="`np-kind-${k}`" />
+          <span class="kind-text">
+            <span class="kind-name">{{ KIND_LABELS[k].name }}</span>
+            <span :id="`np-kind-${k}`" class="muted kind-hint">{{ KIND_LABELS[k].hint }}</span>
+            <span class="muted mono kind-stack">{{ KIND_LABELS[k].stack }}</span>
+          </span>
+        </label>
+        <p v-if="isGodot && godotMissing" class="warn" role="status">Godot isn't installed. You can create the game now; Preview and Build need Godot 4.3 or newer (see Environment Doctor).</p>
+      </fieldset>
+
       <div class="field">
-        <label for="np-desc">What should this app do? (optional)</label>
+        <label for="np-desc">{{ isGame ? "What should this game be? (optional)" : "What should this app do? (optional)" }}</label>
         <textarea id="np-desc" v-model="description" class="input" rows="3" aria-describedby="np-desc-hint"></textarea>
         <p id="np-desc-hint" class="muted desc-hint">Claude turns this into a plan you can work through. Nothing runs until you press Run.</p>
       </div>
@@ -224,11 +256,6 @@ async function submit() {
       </div>
 
       <div class="field">
-        <span class="label">Template</span>
-        <p class="muted tpl">{{ TEMPLATE_LABELS["tauri-vue"] }}</p>
-      </div>
-
-      <div class="field">
         <span class="label">App icon (optional)</span>
         <div class="row icon-row">
           <img v-if="iconPreview" class="icon-preview" :src="iconPreview" alt="Chosen app icon" width="48" height="48" />
@@ -245,7 +272,7 @@ async function submit() {
         <p v-if="gh_hint" id="np-gh-hint" class="muted hint">{{ gh_hint }}</p>
       </div>
 
-      <div class="gh">
+      <div v-if="!isGodot" class="gh">
         <label class="check"><input v-model="database" type="checkbox" aria-describedby="np-db-hint" /> Store data in a database (SQLite)</label>
         <p id="np-db-hint" class="muted hint">For apps that save things like scores, notes or settings</p>
       </div>
@@ -268,7 +295,14 @@ async function submit() {
 label, .label { display: block; font-weight: 600; margin-bottom: 4px; }
 .row { display: flex; gap: 8px; }
 .target { margin: -6px 0 12px; overflow-wrap: anywhere; }
-.tpl { margin: 0; }
+.kinds { border: 0; padding: 0; margin: 0 0 12px; }
+.kind { display: flex; align-items: flex-start; gap: 8px; font-weight: 400; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--border, #d0d4dc); border-radius: 8px; cursor: pointer; }
+.kind.on { border-color: var(--accent, #3b6fd8); }
+.kind input { margin-top: 3px; }
+.kind-text { display: flex; flex-direction: column; gap: 2px; }
+.kind-name { font-weight: 600; }
+.kind-hint, .kind-stack { font-size: 13px; }
+.warn { margin: 4px 0 0; font-size: 13px; color: var(--warn, #9a6700); }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 400; margin-bottom: 12px; }
 .gh .check { margin-bottom: 4px; }
 .hint { margin: 0 0 12px 24px; font-size: 13px; }

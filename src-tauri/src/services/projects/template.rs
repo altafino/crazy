@@ -74,6 +74,55 @@ pub(super) fn substitute(dir: &Path, p: &Params<'_>) -> Result<(), ProjectError>
         ),
     )?;
 
+    set_readme_heading(dir, p.name)
+}
+
+/// three.js and its types, for a three.js game (the `three-game` overlay imports them).
+pub(super) const THREE_VERSION: &str = "^0.187.0";
+
+pub(super) fn add_three_deps(dir: &Path) -> Result<(), ProjectError> {
+    edit_json(&dir.join("package.json"), |v| {
+        v["dependencies"]["three"] = json!(THREE_VERSION);
+        v["devDependencies"]["@types/three"] = json!(THREE_VERSION);
+        Ok(())
+    })
+}
+
+/// A three.js game opens bigger than the template's 800 x 600 app window.
+pub(super) fn game_window(dir: &Path) -> Result<(), ProjectError> {
+    edit_json(&dir.join("src-tauri/tauri.conf.json"), |v| {
+        let window = v
+            .pointer_mut("/app/windows/0")
+            .ok_or("missing app.windows[0]")?;
+        window["width"] = json!(1280);
+        window["height"] = json!(720);
+        Ok(())
+    })
+}
+
+/// Names a Godot game: `config/name`, its own `user://` folder (the slug, so two games never share
+/// saves), the Windows export's product name, and the README heading.
+pub(super) fn substitute_godot(dir: &Path, p: &Params<'_>) -> Result<(), ProjectError> {
+    use super::godot::{self, PRESETS_FILE, PROJECT_FILE, WINDOWS_PRESET};
+    let project = dir.join(PROJECT_FILE);
+    let mut text = fs::read_to_string(&project)?;
+    text = godot::set_cfg_value(&text, "application", "config/name", p.name);
+    text = godot::set_cfg_value(&text, "application", "config/custom_user_dir_name", p.slug);
+    fs::write(&project, text)?;
+
+    let presets = dir.join(PRESETS_FILE);
+    let text = fs::read_to_string(&presets)?;
+    let section = godot::preset_options_section(&text, WINDOWS_PRESET).ok_or_else(|| {
+        ProjectError::Template(format!("{PRESETS_FILE} has no \"{WINDOWS_PRESET}\" preset"))
+    })?;
+    fs::write(
+        &presets,
+        godot::set_cfg_value(&text, &section, "application/product_name", p.name),
+    )?;
+    set_readme_heading(dir, p.name)
+}
+
+fn set_readme_heading(dir: &Path, name: &str) -> Result<(), ProjectError> {
     let readme = dir.join("README.md");
     let text = fs::read_to_string(&readme)?;
     // Replace the first heading line, or prepend one.
@@ -81,7 +130,7 @@ pub(super) fn substitute(dir: &Path, p: &Params<'_>) -> Result<(), ProjectError>
         Some((first, rest)) if first.starts_with("# ") => rest,
         _ => text.as_str(),
     };
-    fs::write(&readme, format!("# {}\n{rest}", p.name))?;
+    fs::write(&readme, format!("# {name}\n{rest}"))?;
     Ok(())
 }
 

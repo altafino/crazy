@@ -49,6 +49,30 @@ pub(crate) fn is_crash_line(line: &str) -> bool {
     CRASH.is_match(line)
 }
 
+/// Godot's banner, printed when the game starts (the engine, not the import step).
+static GODOT_RUNNING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Godot Engine v4\.").expect("valid regex"));
+/// A script or engine error; the game usually keeps running.
+static GODOT_ERROR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(SCRIPT ERROR|Parse Error|ERROR|USER ERROR): ").expect("valid regex")
+});
+/// Godot's crash handler: the game is gone.
+static GODOT_CRASH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(handle_crash: Program crashed|CrashHandlerException|Program crashed with signal)",
+    )
+    .expect("valid regex")
+});
+
+/// Whose output the parser reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialect {
+    /// `tauri dev`: cargo, Vite and the app.
+    Tauri,
+    /// `godot --path <dir>`: the engine and the game's scripts.
+    Godot,
+}
+
 static PORT_IN_USE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Port (\d+) is already in use").expect("valid regex"));
 
@@ -65,6 +89,7 @@ pub(crate) fn clean_line(raw: &str) -> String {
 }
 
 pub(crate) struct PhaseParser {
+    dialect: Dialect,
     phase: PreviewPhase,
     /// The first `error...` line of the current build, kept while the phase is `BuildFailed`.
     first_error: Option<String>,
@@ -74,7 +99,12 @@ pub(crate) struct PhaseParser {
 
 impl PhaseParser {
     pub(crate) fn new(start: PreviewPhase) -> Self {
+        Self::with_dialect(start, Dialect::Tauri)
+    }
+
+    pub(crate) fn with_dialect(start: PreviewPhase, dialect: Dialect) -> Self {
         Self {
+            dialect,
             phase: start,
             first_error: None,
             port_in_use: None,
@@ -104,6 +134,9 @@ impl PhaseParser {
 
     /// Feeds one cleaned line; returns the new phase when it changed.
     pub(crate) fn feed(&mut self, line: &str) -> Option<&PreviewPhase> {
+        if self.dialect == Dialect::Godot {
+            return self.feed_godot(line);
+        }
         if let Some(c) = PORT_IN_USE.captures(line) {
             self.port_in_use = c[1].parse().ok();
         }
@@ -130,6 +163,23 @@ impl PhaseParser {
             // A new build starts: forget the previous failure.
             self.first_error = None;
             self.phase = PreviewPhase::Compiling;
+        }
+        (self.phase != before).then_some(&self.phase)
+    }
+
+    /// Godot keeps running after a script error, so an error is remembered (it explains a
+    /// later failed exit) without leaving `AppRunning`.
+    fn feed_godot(&mut self, line: &str) -> Option<&PreviewPhase> {
+        let before = self.phase.clone();
+        if self.crash.is_none() && GODOT_CRASH.is_match(line) {
+            self.crash = Some(line.to_owned());
+        }
+        if GODOT_RUNNING.is_match(line) {
+            self.first_error = None;
+            self.crash = None;
+            self.phase = PreviewPhase::AppRunning;
+        } else if self.first_error.is_none() && GODOT_ERROR.is_match(line) {
+            self.first_error = Some(line.to_owned());
         }
         (self.phase != before).then_some(&self.phase)
     }
